@@ -538,9 +538,56 @@ class ClusterEngine {
 
   /* ----- build / teardown ----- */
 
+  // Preload only non-drawing assets. Socket drain is a transport signal.
+  // LiveSession still requires the panel and individual image acknowledgements.
+  _prepare() {
+    if (!this.preload) {
+      const fonts = Object.create(null);
+      const sprites = new Map();
+      const queue = [];
+      this.theme.fonts.forEach(family => {
+        const f = this.fonts[family];
+        if (!f) throw new Error('Missing font: ' + family);
+        const m = f.metrics;
+        queue.push({ family, pixels: f.pixels, format: 'r8',
+          w: m.cols * m.cellW, h: m.rows * m.cellH });
+      });
+      (this.theme.images || []).forEach(img => {
+        if (!img.sprite || (img.opacity === 0 && !img.visibleWhen)) return;
+        const strip = this.stripY();
+        if (typeof strip === 'number' && !img.rotation && img.y >= strip) return;
+        queue.push({ img, pixels: this.loadImage(img), w: img.iw, h: img.ih,
+          format: img.format === 'etc2rgba' ? 'etc2rgba' : 'rgba8' });
+      });
+      this.preload = { fonts, sprites, queue, started: this.now() };
+    }
+    const p = this.preload;
+    const elapsed = this.now() - p.started;
+    if (elapsed < 0 || elapsed >= 5000) throw new Error('Texture queue timeout');
+    while (p.queue.length && !this.cr.blocked) {
+      const item = p.queue.shift();
+      const { w, h, format, pixels } = item;
+      if (!pixels || pixels.length !== w * h * (format === 'rgba8' ? 4 : 1))
+        throw new Error('Invalid texture: ' + (item.family || item.img.key));
+      const ref = this._make('asset', { target: this.target, format, w, h, sampling: 'bilinear' });
+      if (this.cr.pixels(ref, null, pixels) === false)
+        throw new Error('Texture rejected: ' + (item.family || item.img.key));
+      if (item.img) p.sprites.set(item.img, { ref, pixels });
+      else { p.fonts[item.family] = ref; this.messages++; }
+      if (this.stageMs && p.queue.length) return false;
+    }
+    return !p.queue.length && !this.cr.blocked;
+  }
+
   setShown(want) {
     // Recheck on swaps as well as ticks. A swap must never revive a released layout.
     if (want && !this.enabled()) want = false;
+    if (!want && this.preload) {
+      this.preload = null;
+      const refs = this._made;
+      this._made = null;
+      refs.reverse().forEach(ref => this.cr.drop(ref));
+    }
     if (want === this.shown) return;
     if (!want) {
       this._teardown();
@@ -550,11 +597,17 @@ class ClusterEngine {
     // A theme that failed once stays off until it changes: retrying every tick
     // would resend its layers and pictures 60 times a second.
     if (this.failed === this.theme) return;
-    this._made = [];
+    if (!this.preload) {
+      this._made = [];
+      this.loadFault = '';
+    }
     try {
+      if (!this._prepare()) return;
       this._build();
       this.shown = true;
     } catch (e) {
+      this.loadFault = e && /^Texture queue timeout$|^(Missing font|Invalid texture|Texture rejected|Missing image data|Image rejected): /.test(e.message) ?
+        e.message : 'Layout preparation failed';
       this.log.warn('layout failed, the factory cluster stays: ' + ((e && e.stack) || e));
       this._made.reverse().forEach((ref) => this.cr.drop(ref));
       this.waiting = [];
@@ -564,6 +617,7 @@ class ClusterEngine {
       this.assets = {};
       this.failed = this.theme;
     }
+    this.preload = null;
     this._made = null;
   }
 
@@ -583,30 +637,7 @@ class ClusterEngine {
     const pal = this.palette();
     this.lastPalette = this.paletteId();
     const target = this.target;
-    // font atlases
-    this.assets = {};
-    theme.fonts.forEach((fam) => {
-      const f = this.fonts[fam];
-      if (!f) {
-        this.log.warn('no atlas for font family ' + fam);
-        return;
-      }
-      const m = f.metrics;
-      const ref = this._make('asset', {
-        target,
-        format: 'r8',
-        w: m.cols * m.cellW,
-        h: m.rows * m.cellH,
-        sampling: 'bilinear',
-      });
-      if (!ref) {
-        this.log.warn('font asset refused');
-        return;
-      }
-      this.cr.pixels(ref, null, f.pixels);
-      this.assets[fam] = ref;
-      this.messages++;
-    });
+    this.assets = this.preload.fonts;
     // Plain lines as the renderer's text layers, drawn from the same atlas as a font: the string
     // goes once a change and the service lays it out, where an effect layer looks every pixel up
     // in 32 glyphs. Only when the setting asks and the service says it takes them.
@@ -735,7 +766,9 @@ class ClusterEngine {
       const st = { img, ref: 0, visible: true };
       let pixels = null;
       try {
-        pixels = this.loadImage(img);
+        const prepared = this.preload.sprites.get(img);
+        if (prepared) st.asset = prepared.ref;
+        pixels = prepared ? prepared.pixels : this.loadImage(img);
       } catch (e) {
         this.log.warn('image ' + img.key + ': ' + e);
       }
@@ -1024,7 +1057,7 @@ class ClusterEngine {
       if (this.wantSince === null) this.wantSince = now;
       if (now - this.wantSince < this.settleMs) want = false;
     }
-    if (want !== this.shown) this.setShown(want);
+    if (want !== this.shown || this.preload) this.setShown(want);
     if (!this.shown) return;
     try {
       this._stage(now);
@@ -1092,7 +1125,8 @@ class ClusterEngine {
     const img = st.img;
     const shownH = st.shownH;
     st.format = format;
-    st.asset = this._make('asset', {
+    const prepared = !!st.asset;
+    if (!prepared) st.asset = this._make('asset', {
       target: this.target,
       format,
       w: img.iw,
@@ -1122,7 +1156,7 @@ class ClusterEngine {
     }
     // false: the client could not take them (a size or format it doesn't know); the layer would
     // wait for pixels that never come, with no error event, so say so.
-    if (this.cr.pixels(st.asset, null, pixels) === false)
+    if (!prepared && this.cr.pixels(st.asset, null, pixels) === false)
       throw new Error('Sprite atlas rejected: ' + img.key);
     this.cr.bind(st.ref, 'u_atlas', st.asset);
     const sp = img.sprite;

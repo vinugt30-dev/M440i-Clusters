@@ -274,7 +274,10 @@ async function runClusters(ctx) {
         (session.key !== current.key && 'Layout changed.') ||
         session.checkPanel(engine, parkCheck.ready(now), now);
       if (reason) {
-        if (engine.failed === engine.theme) rendererFault(reason);
+        if (engine.failed === engine.theme) {
+          captureFault('load error', null, engine.loadFault || reason);
+          rendererFault('Layout failed. See Renderer.');
+        }
         else endDisplay(reason);
         return false;
       }
@@ -973,7 +976,8 @@ async function runClusters(ctx) {
           raw: Object.keys(vs.raw).map((k) => k + ': ' + vs.raw[k]),
           connected: st.connected,
           quarantine: st.quarantine,
-          lines: lastFault.concat((engine.rendererStatus || 'open this page with the layout showing')
+          lines: (engine.preload ? ['Preparing textures / remaining: ' + engine.preload.queue.length +
+            (client.blocked ? ' / waiting for connection' : '')] : []).concat(lastFault, (engine.rendererStatus || 'open this page with the layout showing')
             .split('\n')
             .filter((l) => !/effect of idv7lol/.test(l))),
           footer:

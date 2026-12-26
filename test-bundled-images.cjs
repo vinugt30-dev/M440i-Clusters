@@ -26,7 +26,39 @@ for (const entry of index.themes) {
       viewport:()=>req('viewport').create(false,true),signals:new (req('signals').SignalStore)(),
       sweep:()=>false,loadImage:img=>pkg.images[img.file],log:{info(){},warn(m){errors.push(m)}}});
     session.start(entry.id,now);
+    // Model a socket where every large frame needs a drain callback.
+    let frames=0;
+    client.connected=client.ready=true;
+    client.sock={write(buf) {
+      if (buf.length < 65536) return true;
+      frames++;
+      return false;
+    }};
+    const drain=()=>{client.blocked=false; client._pump()};
+    const prepare = () => {
+      for (let i=0;i<24 && !engine.shown && !engine.failed;i++) {
+        now+=20;
+        drain();
+        engine.setShown(true);
+        if (!engine.shown) {
+          for (const layer of client.layers.values()) assert.equal(layer.kind,'asset');
+        }
+      }
+    };
     engine.setShown(true);
+    assert(!engine.shown && engine.preload);
+    assert.equal(client.layers.size,1);
+    assert(client.blocked && frames===1);
+    engine.setShown(true);
+    assert.equal(client.layers.size,1);
+    engine.setShown(false);
+    assert.equal(client.layers.size,0);
+    drain();
+    assert.equal(frames,1);
+    prepare();
+    assert(frames>1);
+    while (client.blocked && frames<100) drain();
+    assert(!client.blocked);
     assert(engine.shown,entry.name+' '+errors.join(' '));
     client.emit('target','panel','shown');
     session.panel('shown',false,true);
@@ -47,6 +79,13 @@ for (const entry of index.themes) {
     assert(!session.imageEvent(engine,imgs[0].ref,'stalled',true,now));
     engine.setShown(false);
     assert.equal(client.layers.size,0,entry.name+' leaked layers');
+    client.blocked=true;
+    engine.setShown(true);
+    now+=5000;
+    engine.setShown(true);
+    assert(!engine.shown && engine.failed===theme && !engine.preload);
+    assert.equal(engine.loadFault,'Texture queue timeout');
+    assert.equal(client.layers.size,0);
     count++;
   }
 }

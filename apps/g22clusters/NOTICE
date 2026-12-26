@@ -1,5 +1,6 @@
-M440i Clusters, 1.8.2 (2026-12-26)
+M440i Clusters, 1.8.3 (2026-12-26)
 Independent modification of ALMSTRA/idv7lol 0.2.38.
+Version 1.8.3 stages font and sprite assets before drawing the layout.
 Version 1.8.2 handles parked texture uploads and skips unused transparent sprites.
 Version 1.8.1 adds session-only renderer fault diagnostics.
 Version 1.8.0 reserves a native BMW message area and adds display

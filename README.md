@@ -1,4 +1,4 @@
-# M440i Clusters 1.8.2
+# M440i Clusters 1.8.3
 
 One app, 16 metric layouts for iDrive 7. Tap a layout in **Themes** to select it. The selection has no countdown or separate activation button. G22 appears first. **BMW original** releases the overlay and clears the startup selection.
 
@@ -8,11 +8,15 @@ One app, 16 metric layouts for iDrive 7. Tap a layout in **Themes** to select it
 
 1. Park in P, apply the parking brake and confirm the factory instruments are visible. Switch off any other cluster overlay, including Cluster Themes. Choose **BMW original** before updating this app. Leave **Start with car** off for the first check. If updating from 1.6.0, disable that version’s saved overlay first.
 2. In **MGU Store → Sources**, refresh the existing source or add GitHub repository `vinugt30-dev/M440i-Clusters`, branch `main`.
-3. Select **M440i Clusters 1.8.2**. Check the required components, cluster-render 0.8.15 or newer with cut-out support and mgu-deploy 0.8.27 or newer. MGU Store builds the package on the head unit. Follow any restart prompt.
+3. Select **M440i Clusters 1.8.3**. Check the required components, cluster-render 0.8.15 or newer with cut-out support and mgu-deploy 0.8.27 or newer. MGU Store builds the package on the head unit. Follow any restart prompt.
 4. Open **Themes**. Tap a picture, swipe to another layout or use **Theme** to advance. Each selection applies directly. Wait in Park until the status says **Live**. Check all readings and factory warnings. Change colours in **Settings → Theme options** and set the shift cue in **Settings → Shift lights** while parked.
 5. Select **BMW original** to restore the factory view. Verify it has returned before relying on it. If it stays dark, remain parked and follow [upstream recovery instructions](https://github.com/ALMSTRA/idv7lol/blob/main/docs/user/DEPLOYMENT.md). To remove the app, return to BMW original first and uninstall M440i Clusters through the Store.
 
-## Image loading and renderer diagnostics in 1.8.2
+## Image loading and renderer diagnostics in 1.8.3
+
+While parked, the app queues font and sprite textures before creating any visible layout layers. It submits at most one of these textures per engine tick and pauses when the renderer connection is backed up. Cancelling or reaching the five-second preparation deadline drops the queued assets. The Renderer tab shows preparation progress and retains a failure reason for this app session.
+
+This step confirms only that the local client has sent the data. The renderer cannot confirm hidden layers are drawn. Ordinary images and staged shaders still load separately, so the change cannot guarantee a simultaneous switch.
 
 In Park, a known image, sprite or texture-backed layer may briefly report stalled before its first upload finishes. The first stall starts a five-second limit for that layer. Repeated stalls cannot extend it. Required images must report shown before Live. The original overall loading deadline still applies. The engine skips fully transparent alternate face sprites when loading a colour. A renderer error, refused request, expired stall or stall after activation still releases the overlay.
 
