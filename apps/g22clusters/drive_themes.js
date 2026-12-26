@@ -1,7 +1,7 @@
 // M440i Clusters changes, 2026-12-26. Based on idv7lol 0.2.38. GPL-3.0-or-later.
 'use strict';
 /**
- * drive_themes.js - optional drive-mode assignments at startup.
+ * drive_themes.js - optional drive-mode assignments in Park.
  *
  * The driver picks, for each drive mode the car reports (signals.js driveModeOf / mEngineModeOf:
  * the drive.mode values COMFORT, SPORT, SPORT_PLUS, ECO_PRO, ADAPTIVE, TRACK), the Theme
@@ -25,6 +25,8 @@ const MODES = [
   ['SPORT_INDIVIDUAL', 'modeThemeSportIndividual', 'Sport Individual'],
   ['SPORT_PLUS', 'modeThemeSportPlus', 'Sport+'],
   ['ECO_PRO', 'modeThemeEcoPro', 'Eco Pro'],
+  ['HYBRID', 'modeThemeHybrid', 'Hybrid'],
+  ['ELECTRIC', 'modeThemeElectric', 'Electric'],
   ['ADAPTIVE', 'modeThemeAdaptive', 'Adaptive'],
   ['TRACK', 'modeThemeTrack', 'Track'],
 ];
@@ -103,6 +105,7 @@ class ModeFilter {
  * 'theme' when it is the Theme setting's. `known(key)` says whether a theme key exists.
  */
 function choose(settings, mode, themeKey, known) {
+  if (settings.get('byMode') !== 'on') return {key: themeKey, mode, factory: false, from: 'theme'};
   const key = settingOf(mode);
   const pick = key ? settings.get(key) : null;
   if (pick === FACTORY) return { key: null, mode, factory: true, from: 'mode' };

@@ -1,7 +1,8 @@
-M440i Clusters, 1.7.0 (2026-12-26)
+M440i Clusters, 1.8.0 (2026-12-26)
 Independent modification of ALMSTRA/idv7lol 0.2.38.
-This version adds one-tap selection, optional startup, metric displays and
-independent signal checks. It updates G22, Corsa and Carbon.
+Version 1.8.0 reserves a native BMW message area and adds display
+preferences, parked drive-mode selection and a Sport page. It retains
+one-tap selection, optional startup and metric road and fuel readings.
 Changes include a separate app ID, 16 packed display themes, the theme
 picker, and named drive mode choices. The upstream community themes listed
 below are absent in this distribution. The original notices are retained.

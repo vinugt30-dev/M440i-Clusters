@@ -26,9 +26,9 @@ const BOTTOM = 512;
 /** idv7lol's own accent, the cyan of its logo. */
 const ACCENT = '#22d3ee';
 const GOOD = '#34d378';
-const MODERN_TABS = ['Themes', 'Store', 'Data', 'Status', 'Signals', 'Renderer', 'About'];
+const MODERN_TABS = ['Themes', 'Store', 'Data', 'Sport', 'Status', 'Signals', 'Renderer', 'About'];
 /** How many tabs come before the four text pages (Status, Signals, Renderer, About). */
-const TEXT_TABS_FROM = 3;
+const TEXT_TABS_FROM = 4;
 const CLASSIC_PAGES = 4;
 
 const FOLD = {
@@ -565,7 +565,7 @@ function dataPage(cv, t, m) {
   ].forEach((r) => {
     card(cv, t, r[2], y0 + 362, 502, BOTTOM - 12 - (y0 + 362));
     head(r[0], r[2] + 24, y0 + 392);
-    drawLabel(cv, isNum(r[1]) ? fmt(r[1]) + '°C' : '--', r[2] + 24, y0 + 430, 32, t.text, {
+    drawLabel(cv, isNum(r[1]) ? m.temperatureText(r[1]) : '--', r[2] + 24, y0 + 430, 32, t.text, {
       font: 'bold',
     });
     meter(
@@ -585,6 +585,8 @@ function statusPage(cv, t, m) {
   const drawLabel = labels(m.format);
   const lines = [
     ['On the cluster', m.state.label + '  ·  ' + m.state.detail],
+    ['BMW Check Control', m.warningLine],
+    ['Waze map', m.mapLine],
     ['Theme', m.themeLine],
     ['Cluster renderer', m.rendererLine],
     ['Car data', m.carLine],
@@ -596,10 +598,9 @@ function statusPage(cv, t, m) {
   if (m.recording) lines.push(['Recording', m.recording]);
   lines.push([
     'Safety',
-    'Experimental software. Factory warnings stay on top. Deactivate here or uninstall from the MGU Store to restore everything.',
+    'Check factory warnings while parked. Select BMW original if any message or instrument is obscured.',
   ]);
-  // 9 or 10 rows: far enough apart that the last stays clear of the footer at y 500
-  const gap = lines.length > 9 ? 36 : 40;
+  const gap = Math.floor(350 / (lines.length - 1));
   lines.forEach((l, i) => {
     drawLabel(cv, l[0], 48, 140 + i * gap, 20, t.dim, { font: 'bold' });
     drawLabel(

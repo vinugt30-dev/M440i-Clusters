@@ -20,6 +20,8 @@
  * Nothing here writes to the vehicle. The client (cluster_render_client.js)
  * replays layers by itself after a reconnect.
  */
+const shift = require('./shift');
+const panelView = require('./viewport');
 const {
   layoutLine,
   formatNumber,
@@ -235,6 +237,9 @@ class ClusterEngine {
     this.paletteId = opts.paletteId || (() => this.theme.paletteSelection.default);
     this.onTickError = opts.onTickError;
     this.beforeSwap = opts.beforeSwap;
+    this.shiftSettings = opts.shiftSettings;
+    this.viewport = opts.viewport;
+    this.view = null;
     this.enabled = opts.enabled || (() => true);
     this.live = opts.live || (() => true);
     this.signals = opts.signals;
@@ -489,7 +494,7 @@ class ClusterEngine {
     const want = msg ? JSON.stringify(msg) : '';
     if (want !== this.mapHost) {
       if (msg) {
-        cr.host(this.target, msg);
+        cr.host(this.target, this.view ? this.view.project(msg) : msg);
         // the window's fill gives way only where the map is drawn
         const p = win.st.piece;
         cr.uniform(win.st.ref, 'u_open', [msg.x - p.x, msg.y - p.y, msg.w, msg.h]);
@@ -563,7 +568,8 @@ class ClusterEngine {
   }
 
   /** Create a renderer object and remember it, so a build that fails halfway can drop it. */
-  _make(kind, opts) {
+  _make(kind, opts, fixed) {
+    if (this.view && !fixed && opts.klass === 'content') opts = this.view.project(opts);
     const ref = this.cr[kind](opts);
     if (!ref && (kind === 'effect' || kind === 'asset' || kind === 'image'))
       throw new Error('Renderer failed to allocate ' + kind);
@@ -572,6 +578,7 @@ class ClusterEngine {
   }
 
   _build() {
+    this.view = this.viewport ? this.viewport() : null;
     const theme = this.theme;
     const pal = this.palette();
     this.lastPalette = this.paletteId();
@@ -779,7 +786,16 @@ class ClusterEngine {
     });
     // Under a layout cut at the bottom strip, a black band hides the factory dials' lower edges
     // (BAND), when the layout leaves a layer for it.
-    if (typeof strip === 'number' && this.pieces.length + this.images.length < LAYERS_PER_CLIENT) {
+    if (this.view) {
+      const v = this.view;
+      this.band = this._make('effect', {
+        target, klass: 'content', z: 0, x: 0, y: v.top, w: 1920, h: v.h,
+        visible: 1, fs: panelView.margins,
+      }, true);
+      this.cr.uniform(this.band, 'u_size', [1920, v.h]);
+      this.cr.uniform(this.band, 'u_inner', v.inner);
+      this.cr.uniform(this.band, 'u_window', panelView.windowBounds);
+    } else if (typeof strip === 'number' && this.pieces.length + this.images.length < LAYERS_PER_CLIENT) {
       const ref = this._make('effect', {
         target,
         klass: 'content',
@@ -1628,6 +1644,7 @@ class ClusterEngine {
   }
 
   _shiftlights(st, d, now, force) {
+    if (this.shiftSettings) d = shift.adjust(d, st.piece.key, this.shiftSettings, this.signals, now);
     const v = this._value(d.binding, now);
     let lit = 0;
     if (v !== null && d.to > d.from && v >= d.from)

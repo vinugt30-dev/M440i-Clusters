@@ -1,4 +1,4 @@
-# M440i Clusters 1.7.0
+# M440i Clusters 1.8.0
 
 One app, 16 metric layouts for iDrive 7. Tap a layout in **Themes** to select it. The selection has no countdown or separate activation button. G22 appears first. **BMW original** releases the overlay and clears the startup selection.
 
@@ -6,27 +6,39 @@ One app, 16 metric layouts for iDrive 7. Tap a layout in **Themes** to select it
 
 ## Install or update
 
-1. Park in P, apply the parking brake and confirm the factory instruments are visible. Turn off other cluster overlays. If updating from 1.6.0, disable that version’s saved overlay first.
+1. Park in P, apply the parking brake and confirm the factory instruments are visible. Switch off any other cluster overlay, including Cluster Themes. Choose **BMW original** before updating this app. Leave **Start with car** off for the first check. If updating from 1.6.0, disable that version’s saved overlay first.
 2. In **MGU Store → Sources**, refresh the existing source or add GitHub repository `vinugt30-dev/M440i-Clusters`, branch `main`.
-3. Select **M440i Clusters 1.7.0**. Check the required components, cluster-render 0.8.15 or newer with cut-out support and mgu-deploy 0.8.27 or newer. MGU Store builds the package on the head unit. Follow any restart prompt.
-4. Open **Themes**. Tap a picture, swipe to another layout or use **Theme** to advance. Each selection applies directly. Wait in Park until the status says **Live**. Check all readings and factory warnings. Change colours and shift lights in **Settings → Theme options** while parked.
+3. Select **M440i Clusters 1.8.0**. Check the required components, cluster-render 0.8.15 or newer with cut-out support and mgu-deploy 0.8.27 or newer. MGU Store builds the package on the head unit. Follow any restart prompt.
+4. Open **Themes**. Tap a picture, swipe to another layout or use **Theme** to advance. Each selection applies directly. Wait in Park until the status says **Live**. Check all readings and factory warnings. Change colours in **Settings → Theme options** and set the shift cue in **Settings → Shift lights** while parked.
 5. Select **BMW original** to restore the factory view. Verify it has returned before relying on it. If it stays dark, remain parked and follow [upstream recovery instructions](https://github.com/ALMSTRA/idv7lol/blob/main/docs/user/DEPLOYMENT.md). To remove the app, return to BMW original first and uninstall M440i Clusters through the Store.
 
 ## Start with car
 
 **Settings → Start with car** controls the layout. The package requests launch from the platform. Whether iDrive starts the app and supplies the required signals depends on the head unit.
 
-- **Off** is the default, including upgrades. The factory display stays selected at startup. Choosing a theme applies it for the current app session.
-- **On** requests the last successfully activated theme at the next app startup. A saved drive-mode assignment may override it at startup. A manual selection takes precedence. Choosing BMW original cancels restoration until a theme is selected again.
+- **Off** is the default for new installs. An existing saved preference can survive an upgrade. The factory display stays selected at startup. Choosing a theme applies it for the current app session.
+- **On** requests the last successfully activated theme at the next app startup. When drive-mode mapping is enabled the current mode may override the base selection. Choosing BMW original cancels restoration until a theme is selected again.
 
-The app waits up to a minute at startup for valid parked inputs, a connected renderer and clear Check Control data. A confirmed departure cancels that attempt. The initial layout must finish loading in Park. A selection stays active while the app runs with valid data, including in Drive and when the menu loses focus. It cannot switch themes in motion. Power loss, platform shutdown or an interrupted connection can end the session.
+The app waits up to a minute at startup for valid parked inputs, a supported renderer and fresh speed and RPM. A confirmed departure cancels that attempt. The initial layout must finish loading in Park. A selection stays active while the app runs with valid data, including in Drive and when the menu loses focus. It cannot switch themes in motion. Power loss, platform shutdown or an interrupted connection can end the session.
+
+## BMW Check Control
+
+Every theme reserves an opening for BMW messages before the first layer appears. The opening stays until the overlay comes down. A stored notice, an empty slot or a missing Check Control feed no longer blocks a theme. The app does not clear, acknowledge or silence a BMW message. **Status → BMW Check Control** reports the window state and any IDs recently supplied by the car. A missing list tells you nothing about actual warnings.
+
+The renderer must support cut-outs and report a 1920 × 720 panel. The lower-centre opening is 580 × 150 pixels at (740, 570), an estimate from the upstream project. Gauges are scaled together above it. While parked, compare a naturally occurring BMW pop-up, the warning lamps and the bottom strip with the original instruments. A stored notice on the centre screen alone cannot verify the pop-up position. If anything is hidden, misaligned or unreadable, choose **BMW original** immediately and keep the overlay off.
+
+Selection requires confirmed Park within 60 seconds, zero speed, fresh engine speed and live motion signals. Never shift gear to force activation. Missing or stale speed or RPM, an invalid selector, a renderer refusal or a system emergency stop requests release of the overlay. A dropped session requires a new parked selection. Never troubleshoot while moving.
 
 ## Display and data
 
-- Speed is in km/h, range and distances in km, fuel volume in L and temperature in °C. Metric units override previous app preferences. The app leaves BMW’s own unit settings untouched.
-- Ten layouts have numeric fuel readings. The other six keep their gauges or range display. The **Data** tab includes litres and range on every theme. Missing volume appears as dashes. Fuel bars show the fraction remaining. Picker thumbnails contain sample values.
-- Selection requires confirmed Park within 60 seconds, zero speed, fresh engine speed, three clear Check Control slots and live signal providers. If the car cannot report those fields the display may remain unavailable. Do not shift gear to force activation.
-- A warning, missing or stale critical input, invalid selector, renderer failure or system emergency stop requests release of the overlay. The app requests a warning cut-out before releasing its layers when it receives a warning. It preserves the factory bottom strip. These measures cannot guarantee visibility on real hardware. A dropped session requires a new parked selection. Never troubleshoot while moving.
+- **Drive modes** are optional. Choose a base theme, enable **Change theme with drive mode in Park** and assign each mode a layout or BMW original. A stable mode change takes effect in Park. Selecting BMW original ends the session. Re-select a theme in Park to start again. Hybrid and Electric assignments depend on a matching named signal from the vehicle.
+- **Units** always keep speed in km/h, distances in km and volume in L. The Canadian preset uses °C, psi and hp. The metric preset uses °C, bar and kW. Override temperature, pressure or power separately. The app clock supports 12 or 24 hours, Toronto daylight saving and a fixed UTC offset. BMW’s own preferences stay unchanged.
+- **Fuel** uses reported litres on ten panels and the Data tab. The other panels retain their gauge or range display. Missing volume appears as dashes. Tank size controls the fallback fill fraction when a measured percentage is unavailable. Picker thumbnails contain sample values.
+- **Shift lights** default to a 7,000 rpm display redline and a 1,000 rpm lead, giving a 6,000 rpm solid cue with warm oil. Choose a fixed, rate-based or progressive lead-in, theme RPM, or Off. Cold-engine guard lowers the display cue when oil is cold or unknown. These controls do not change the engine limiter or transmission.
+- **Sport** on the modern centre display has seven selectable readouts, badge options, oil, coolant and boost alerts, and a G-meter with adjustable range, trail and axes. Personal thresholds are visual preferences. The existing artwork stays in the instrument layouts. The boost and temperature visibility controls apply to supported digital readouts. Night colours can follow low beams. Holiday palettes are optional.
+- **Driver camera** adds top clearance. **Leave BMW's bottom strip clear** is on by default. Turning it off extends the dark edge trim by up to 16 pixels with space for the gear display. Neither choice closes the BMW message window.
+- **Waze** can appear inside Atlas and RS Dynamic when a separate Maps on cluster service provides the map. Check the Waze line in **Status**. Turning off the map setting returns the feed to its usual position.
+- **Demo data** is for the centre display. The panel requires live vehicle data. Keep Demo off for physical checks.
 
 ## Layouts
 
@@ -43,7 +55,7 @@ The app waits up to a minute at startup for valid parked inputs, a connected ren
 
 Each layout includes colour and shift-light choices. G22 also offers car, wheel and brake caliper settings. The online theme store, drive recording and simulated data are off by default.
 
-G22 retains its normal tail lights. The brake animation is removed because the app has no brake-pedal feed. Corsa displays engine power in kW. Carbon shows power and torque. These readings depend on live engine speed and torque data. Unavailable readings may appear blank or as dashes. Atlas and RS Dynamic need a separate map feed for navigation imagery.
+G22 retains its normal tail lights. The brake animation is removed because the app has no brake-pedal feed. Corsa displays engine power in the chosen unit. Carbon shows power and torque. These readings depend on live engine speed and torque data. Unavailable readings may appear blank or as dashes. Atlas and RS Dynamic need a separate map feed for navigation imagery.
 
 ## Offline verification
 
@@ -53,6 +65,9 @@ With Python 3 and Node.js available, run these commands from the repository root
 python3 kit/tools/build.py g22clusters --preview-only
 node verify.cjs
 node test-preview.cjs
+node test-units.cjs
+node test-shift.cjs
+node test-extras.cjs
 ```
 
 The check opens the staged app with its platform entry point stubbed, reads the menu data, unpacks each panel, checks font and image data and loads all thumbnails. The session tests exercise selection, headless and foreground starts, driving with the app hidden, warnings, stale readings and renderer failures using a simulated clock and an in-memory renderer. Preview output cannot be installed directly. The BMW SDK is excluded from this repository.

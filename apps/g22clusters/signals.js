@@ -36,7 +36,8 @@ class SignalStore {
 /**
  * FES.statusFESVehicleDynamicSwitchHMI.actualValueModeDrivingExperience, by name or wire number,
  * to the catalog's enum (as the kit's own apps read it: live_data/signals.js, ambient_config). The
- * catalog has no hybrid or electric mode: a plug-in hybrid's Hybrid and Electric read as COMFORT.
+ * named Hybrid and Electric reports can select their own layouts. Retain the
+ * original fallback for unverified numeric plug-in mode codes.
  * 0 and 61-63 carry no mode.
  */
 const MODE_BY_KEY = {
@@ -54,11 +55,11 @@ const MODE_BY_KEY = {
   PHEV_SPORT_INDIVIDUAL: 'SPORT',
   PHEV_SPORT_PLUS: 'SPORT_PLUS',
   BOOST: 'SPORT',
-  PHEV_HYBRID_STANDARD: 'COMFORT',
-  PHEV_HYBRID_ECO: 'COMFORT',
-  PHEV_HYBRID_COMFORT: 'COMFORT',
-  PHEV_ELECTRIC_STANDARD: 'COMFORT',
-  PHEV_ELECTRIC_INDIVIDUAL: 'COMFORT',
+  PHEV_HYBRID_STANDARD: 'HYBRID',
+  PHEV_HYBRID_ECO: 'HYBRID',
+  PHEV_HYBRID_COMFORT: 'HYBRID',
+  PHEV_ELECTRIC_STANDARD: 'ELECTRIC',
+  PHEV_ELECTRIC_INDIVIDUAL: 'ELECTRIC',
   1: 'SPORT',
   2: 'SPORT_PLUS',
   3: 'SPORT',
@@ -82,6 +83,8 @@ const MODE_BY_KEY = {
 
 /** Other spellings seen in payloads, matched in order when the value isn't one of the keys above. */
 const DRIVE_MODES = [
+  [/HYBRID|BATTERY_CONTROL/i, 'HYBRID'],
+  [/ELECTRIC/i, 'ELECTRIC'],
   [/ECO_?PRO|EFFICIENT|ECO/i, 'ECO_PRO'],
   [/SPORT_?PLUS|SPORT\+|SPORTPLUS/i, 'SPORT_PLUS'],
   [/TRACK|RACE/i, 'TRACK'],

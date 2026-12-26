@@ -12,6 +12,7 @@
  * { "<theme key>": { "<option id>": "<value id>" } }. A value the theme no longer has reads as
  * its default.
  */
+const { brightness } = require('./shift');
 const KEY = '_themeOptions';
 const MAX_OPTIONS = 8;
 const MAX_VALUES = 24;
@@ -79,7 +80,7 @@ function applyOptions(theme, choices, groups) {
     }
   });
   if (!any) return theme;
-  return Object.assign({}, theme, { pieces, images, palettes });
+  return Object.assign({}, theme, { pieces: pieces.map(brightness), images, palettes });
 }
 
 /** The saved choices of every theme, from the hidden setting. */
@@ -121,7 +122,8 @@ function sheetSettings(o) {
     get schema() {
       return optionsOf(theme()).map((opt) => ({
         key: opt.id,
-        label: opt.label,
+        label: opt.id === 'shift-lights' && o.settings.get('shiftStyle') !== 'theme'
+          ? 'Shift lights (RPM only in theme mode)' : opt.label,
         type: 'choice',
         default: opt.default,
         options: opt.values.map((v) => [v.id, v.label]),
@@ -158,6 +160,8 @@ function summary(theme, choices) {
   return opts
     .map((o) => {
       const v = o.values.filter((x) => x.id === choices[o.id])[0];
+      if (o.id === 'shift-lights' && v)
+        return v.id === 'off' ? 'LEDs off' : /-dim$/.test(v.id) ? 'LEDs dim' : 'LEDs on';
       return v ? v.label : o.default;
     })
     .join(', ');

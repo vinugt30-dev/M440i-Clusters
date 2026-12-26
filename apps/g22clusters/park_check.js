@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// M440i Clusters 1.7.0. Only field callbacks can confirm a standstill.
+// M440i Clusters 1.8.0. Only field callbacks can confirm a standstill.
 // The general signal store refreshes old values on unrelated RPM samples.
 'use strict';
 
@@ -26,7 +26,7 @@ class ParkCheck {
       if (iface === SPEED) this.live.at.speed = null;
       if (iface === GEAR) this.live.forward = {};
       if (iface === RPM) this.live.at.rpm = null;
-      if (iface === KOMBI) this.live.at.warnings = null;
+      if (iface === KOMBI) { this.live.at.warnings = null; return; }
       this.live.fail('Vehicle signal disconnected.');
     }
     if (iface === RPM || iface === KOMBI) return;
@@ -61,7 +61,7 @@ class ParkCheck {
     });
   }
   liveFeeds() {
-    return this.connected([SPEED, GEAR, RPM, KOMBI]);
+    return this.connected([SPEED, GEAR, RPM]);
   }
   ready(now) {
     return this.connected([SPEED, GEAR]) && fresh(this.zeroAt, now, SPEED_AGE) && fresh(this.parkAt, now, PARK_AGE) &&
@@ -80,7 +80,7 @@ class ParkCheck {
         fields[field] = (v) => {
           if (rpm) this.live.rpm(v, Date.now());
           else this.live.warnings(v, Date.now());
-          if (!rpm || v) handle(v);
+          if (v) handle(v);
         };
         opts.pollFields = [field];
         opts.pollMs = 750;

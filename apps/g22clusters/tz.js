@@ -21,6 +21,7 @@ const ZONES = {
   uk: { off: 0, dst: 'eu' },
   cet: { off: 1, dst: 'eu' },
   eet: { off: 2, dst: 'eu' },
+  toronto: { off: -5, dst: 'us' },
   'us-eastern': { off: -5, dst: 'us' },
   'us-central': { off: -6, dst: 'us' },
   'us-mountain': { off: -7, dst: 'us' },

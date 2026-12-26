@@ -24,6 +24,23 @@ assert.equal(require('./apps/g22clusters/package.json').version,app.version);
 assert.equal(new Set(themes.map(x=>x.id)).size,16);
 assert.deepEqual(settings.clusterTheme.options,themes.map(x=>[x.id,x.name]));
 assert.equal(settings.clusterTheme.default, 'noctane-g22');
+assert.equal(Object.keys(settings).length,app.settings.length);
+assert.deepEqual(load('./kit/app-spec.json').settings,app.settings);
+for (const extra of load('./extras').settings) assert.deepEqual(settings[extra.key],extra);
+for (const field of app.settings) {
+  const values = field.type==='choice' ? field.options.map(o=>o[0]) : field.steps;
+  assert.ok(values.includes(field.default),field.key+' missing default');
+  assert.equal(new Set(values).size,values.length,field.key+' duplicate option');
+}
+for (const [mode,key] of load('./drive_themes').MODES) {
+  assert.deepEqual(settings[key].options.slice(2),settings.clusterTheme.options,mode);
+}
+for (const mode of ['HYBRID','ELECTRIC'])
+  assert.equal(load('./signals').driveModeOf('PHEV_'+mode+'_STANDARD'),mode);
+assert.equal(settings.redlineRpm.default-settings.shiftLead.default,6000);
+assert.equal(settings.startWithCar.default,'off');
+assert.equal(settings.keepStrip.default,'on');
+console.log(app.settings.length+' settings verified against the staged app.');
 const pictures = load('./thumbs').library(dir,console);
 const options = load('./options');
 const { applyUnits, unitGroups } = load('./units');

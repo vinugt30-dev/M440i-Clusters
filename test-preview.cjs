@@ -21,7 +21,7 @@ const base = req('./engine');
 const nativeNow = Date.now;
 let background, now = 100000, engine, renderer, start, refresh, change, pause, panic, hide;
 let visible = true, demo = false, hold = null, live = true, focused = true, focus;
-let touch;
+let touch, tabChanged, sampleSport;
 const clicks = {}, tap = {}, fields = {}, links = {}, watchOpts = {}, warnings = [], labels = [];
 const log = {info() {}, warn(s) {warnings.push(s)}};
 const store = new SignalStore();
@@ -32,16 +32,28 @@ const settings = {
   item(k) {return spec.settings.find(s => s.key === k)},
   onChange(f) {change = f}
 };
-let cutEvents = [];
+const windowRect = {x:740, y:570, w:580, h:150};
+const cutEvents = [], uncovered = [];
+const hasWindow = client => {
+  const cut = client.cutouts.get('panel 1');
+  return cut && cut.target==='panel' && cut.id===1 &&
+    Object.entries(windowRect).every(([k,v])=>cut[k]===v);
+};
 class Client extends req('./cluster_render_client').ClusterRender {
   cutout(panel, rect, id) {
-    cutEvents.push({panel,rect,active:this.layers.size});
+    cutEvents.push({panel,rect,id,active:this.layers.size});
+    if (!rect && this.layers.size) uncovered.push('window removed before layers');
     return super.cutout(panel,rect,id);
+  }
+  _add(kind, opts) {
+    if (opts.target === 'panel' && !hasWindow(this)) uncovered.push(kind);
+    return super._add(kind, opts);
   }
   connect() {
     renderer = this;
     this.ready = true;
     this.cuts = true;
+    this.hostLayers = true;
     this.targets = 'panel:1920x720,map:1088x480';
     this.emit('ready');
   }
@@ -60,7 +72,7 @@ const ctx = {
     isVisible() {return visible}, hasFocus() {return focused},
     text() {}, async image(k,cv) {assert.ok(cv.words().length)}
   },
-  onTouch(f) {touch = f}, onPanic(f) {panic = f}, onTab() {}, loop(k,hz,f) {refresh = f},
+  onTouch(f) {touch = f}, onPanic(f) {panic = f}, onTab(f) {tabChanged=f}, loop(k,hz,f) {refresh = f},
   signals: {async watch(id, instance, handlers, logger, opts) {
     fields[id] = handlers;
     watchOpts[id] = opts;
@@ -98,10 +110,11 @@ function off() {
   assert.equal(engine.enabled(),false);
   assert.equal(engine.shown,false);
   assert.equal(renderer.layers.size,0);
+  assert.equal(renderer.cutouts.size,0);
 }
 // Even if another sample refreshes all the stored values, each raw feed must
 // remain current on its own. Drive mode changes must not swap active layers.
-function liveTicks(n, kmh=0, omit=null) {
+function liveTicks(n, kmh=0, omit=null, mode=kmh?'COMFORT':'SPORT') {
   while (n--) {
     now += 250;
     stage(kmh?'D':'P', kmh?'G1':'N_OR_P');
@@ -112,7 +125,7 @@ function liveTicks(n, kmh=0, omit=null) {
     store.set('vehicle.speed',kmh,now);
     store.set('engine.rpm',kmh?3200:800,now);
     store.set('transmission.gear',kmh?'1':'P',now);
-    store.set('drive.mode',kmh?'COMFORT':'SPORT',now);
+    store.set('drive.mode',mode,now);
     pause(); engine.tick();
     if (engine.shown) renderer.emit('target','panel','shown');
   }
@@ -123,6 +136,9 @@ async function select() {
 }
 function active() {
   assert.ok(engine.enabled() && engine.shown && renderer.layers.size && !engine.waiting.length);
+  assert.ok(hasWindow(renderer),'The native warning area must stay open');
+  assert.deepEqual(uncovered,[]);
+  assert.equal(renderer.cutouts.size,1);
 }
 async function startLive() {
   liveTicks(2); off();
@@ -138,6 +154,116 @@ async function lockedInputs() {
   assert.equal(data.clusterTheme,key);
   assert.equal(engine.theme,initial);
 }
+async function sportTests() {
+  liveTicks(2); off();
+  const tabs = req('./page').MODERN_TABS;
+  const sport = tabs.indexOf('Sport');
+  assert.ok(sport>0);
+  const original = {...data};
+  settings.set('units','metric');
+  assert.deepEqual([data.temperature,data.pressure,data.power],['celsius','bar','kw']);
+  settings.set('units','canada');
+  assert.deepEqual([data.temperature,data.pressure,data.power],['celsius','psi','hp']);
+  const prefs = {
+    temperature:'fahrenheit', pressure:'psi', power:'hp', clock:'12h',
+    readout1:'power', readout2:'oil', readout3:'boost', showBoost:'on', tempWhenNeeded:'off',
+    timeZone:'toronto', fuelTank:65, badge:'g22',
+  };
+  for (const [key,val] of Object.entries(prefs)) {
+    assert.ok(settings.item(key),key);
+    settings.set(key,val);
+  }
+  store.set('engine.power',100,now);
+  store.set('engine.oil.temp',100,now);
+  store.set('engine.boost',1,now);
+  liveTicks(1);
+  labels.length=0;
+  sampleSport();
+  tabChanged(sport); await refresh();
+  for (const label of ['G-METER','G22','134 hp','212°F','14.5 psi','PERSONAL ALERTS']) {
+    assert.ok(labels.includes(label),'Sport tab missing '+label+' / '+labels.join(' '));
+  }
+  assert.ok(labels.some(s=>/\d+:\d\d (AM|PM)/.test(s)));
+  assert.equal(data.units,'custom');
+  store.set('engine.coolant.temp',80,now);
+  store.set('fuel.volume',35,now);
+  store.set('vehicle.range',400,now);
+  labels.length=0;
+  tabChanged(tabs.indexOf('Data')); await refresh();
+  for (const label of ['km/h','212°F','176°F','35 L','400 km']) {
+    assert.ok(labels.includes(label),'Data tab missing '+label+' / '+labels.join(' '));
+  }
+  tabChanged(0); await refresh();
+  for (const key of Object.keys(prefs)) settings.set(key,original[key]);
+  liveTicks(2); off();
+  console.log('Sport tab, badge, seven readout settings, alternate units and 12-hour clock passed.');
+}
+async function geometryTests() {
+  const matte = req('./viewport').margins;
+  const original = {...data};
+  let count=0;
+  for (const driverCamera of ['on','off']) for (const keepStrip of ['on','off']) {
+    liveTicks(2); off();
+    const prefs = {
+      driverCamera, keepStrip,
+      temperature: driverCamera==='on'?'fahrenheit':'celsius',
+      power: keepStrip==='on'?'hp':'kw',
+      pressure: driverCamera==='on'?'psi':'bar',
+    };
+    for (const [k,v] of Object.entries(prefs)) {
+      assert.ok(settings.item(k),k);
+      settings.set(k,v);
+    }
+    const seen=new Set();
+    for (let i=0;i<16;i++) {
+      liveTicks(2); cc(0,65535);
+      await clicks.BTN_THEME(); liveTicks(48,0,KOMBI); active();
+      const name=engine.theme.name;
+      seen.add(name);
+      const supportsMap = ['Atlas','RS Dynamic'].includes(name);
+      assert.equal(renderer.layerHosts.has('map'),supportsMap,name+' map host');
+      if (supportsMap) {
+        const host=renderer.layerHosts.get('map');
+        assert.equal(host.into,'panel');
+        assert.equal(host.msg.y+host.msg.h<=windowRect.y,true);
+        assert.deepEqual({...engine.view.project(JSON.parse(engine.mapHost))},
+          Object.fromEntries(Object.entries(host.msg).filter(([k])=>k!=='op'&&k!=='into'&&k!=='shown')));
+        renderer.emit('hosting','map',{state:'live'});
+        assert.ok(engine.mapStatus().includes('drawn'));
+        settings.set('map','off'); liveTicks(31,0,KOMBI); active();
+        assert.equal(renderer.layerHosts.size,0);
+        settings.set('map','on'); liveTicks(31,0,KOMBI); active();
+        assert.ok(renderer.layerHosts.has('map'));
+      }
+      let margins=0, projected=0;
+      const top=driverCamera==='on'?112:56;
+      for (const layer of renderer.layers.values()) {
+        const o=layer.opts;
+        if (o.target!=='panel' || layer.kind==='asset' || layer.kind==='font') continue;
+        if (layer.kind==='effect' && o.z===0 && o.fs===matte) {
+          margins++;
+          assert.equal(o.y,top);
+          assert.equal(o.y+o.h,keepStrip==='on'?646:662);
+          assert.equal(layer.uniforms['0:u_window'].v,'740 1320 570 0');
+          continue;
+        }
+        assert.ok(o.z>0 && o.w>0 && o.h>0,name+' '+[layer.kind,o.z,o.x,o.y,o.w,o.h].join(' '));
+        assert.ok(o.y>=top,name+' inside driver camera area at '+o.y);
+        assert.ok(o.y+o.h<=windowRect.y,name+' below warning boundary at '+(o.y+o.h));
+        assert.ok(o.x>=0 && o.x+o.w<=1920,name+' outside panel');
+        projected++;
+      }
+      assert.equal(margins,1,name+' missing native margins');
+      assert.ok(projected>0,name+' has no projected content');
+      count++;
+    }
+    assert.equal(seen.size,16);
+    await clicks.BTN_ORIGINAL(); liveTicks(2); off();
+    for (const k of Object.keys(prefs)) settings.set(k,original[k]);
+  }
+  assert.equal(count,64);
+  console.log('64 layout and camera/strip combinations keep panel content above the native warning area.');
+}
 async function pickerTests() {
   assert.equal(engine.theme.name,'G22');
   liveTicks(8); off(); await refresh();
@@ -152,17 +278,34 @@ async function pickerTests() {
   await deny(()=>selector('R'));
   await deny(()=>{selector('NP'); stage('P'); store.set('chassis.handbrake',true,now)});
   await deny(()=>{now+=PARK_AGE; speed(0); rpm(3200); cc()});
-  await deny(()=>cc(275));
+  const targets=renderer.targets;
+  await deny(()=>{renderer.targets='panel:1280x480'});
+  renderer.targets=targets;
   await deny(()=>{renderer.cuts=false});
   renderer.cuts=true;
   // No deferred activation when movement precedes a confirmed panel.
   liveTicks(2); await select(); assert.ok(engine.enabled());
   liveTicks(12,12); off(); await lockedInputs(); off();
-  await startLive(); assert.equal(engine.theme.name,'G22');
+  await sportTests();
+  liveTicks(2); cc(275); await select(); liveTicks(48,0,KOMBI); active();
+  assert.equal(engine.theme.name,'G22');
   const seen = new Set();
   for (let i=0;i<16;i++) {
     const current=engine.theme;
-    assert.equal(renderer.cutouts.size,0); // no permanent gap in the gauges
+    const before=cutEvents.length;
+    const layerIds=Array.from(renderer.layers.keys());
+    cc(0,65534,275); engine.tick(); active();
+    cc(0,65535); engine.tick(); active();
+    fields[KOMBI].statusMenuCCMessage(null); engine.tick(); active();
+    fields[KOMBI].statusMenuCCMessage({numberCheckControlMessage1:0});
+    liveTicks(12,0,KOMBI); active();
+    links[KOMBI].available=false;
+    if (watchOpts[KOMBI] && watchOpts[KOMBI].onUnavailable) watchOpts[KOMBI].onUnavailable();
+    liveTicks(12,0,KOMBI); active();
+    links[KOMBI].available=true;
+    cc(); engine.tick(); active();
+    assert.equal(cutEvents.length,before,'Warning changes must not close or reopen the window');
+    assert.deepEqual(Array.from(renderer.layers.keys()),layerIds,'No layout restart for a warning');
     if (i === 0) {
       stage('R','R'); selector('R'); speed(3*64); pause(); engine.tick(); active();
       speed(0); stage('N'); selector('N'); pause(); engine.tick(); active();
@@ -179,7 +322,8 @@ async function pickerTests() {
     }
     assert.equal(engine.theme,current);
     liveTicks(4); await refresh();
-    await clicks.BTN_THEME(); liveTicks(48); active();
+    cc(275);
+    await clicks.BTN_THEME(); liveTicks(48,0,KOMBI); active();
     assert.notEqual(engine.theme.name,current.name);
   }
   assert.equal(seen.size,16);
@@ -188,7 +332,28 @@ async function pickerTests() {
   await clicks.BTN_ORIGINAL(); liveTicks(2); off();
   liveTicks(12,25); off(); liveTicks(12); off();
   assert.deepEqual(warnings.filter(s=>!s.includes('disconnected')),[]);
-  console.log('One-tap selection, all 16 layouts, BMW original, parked-only changes, and 120 seconds in Drive with the app hidden passed.');
+  console.log('One tap, 16 layouts, permanent native window through active and missing alerts, BMW original, parked-only changes and 120 seconds hidden in Drive passed.');
+}
+async function modeTests() {
+  const original={...data};
+  const prefs={byMode:'on',modeThemeSport:'g22-mlite',modeThemeComfort:'g22-carbon',modeThemeEcoPro:'factory'};
+  liveTicks(88); off();
+  for (const [key,value] of Object.entries(prefs)) settings.set(key,value);
+  await startLive();
+  assert.equal(engine.theme.id,'g22-mlite');
+  assert.equal(data._restoreLayout,original.clusterTheme);
+  // A stable mode change while moving may only take effect once parked.
+  const current=engine.theme;
+  cc(275); liveTicks(104,25,KOMBI,'COMFORT'); active();
+  assert.equal(engine.theme,current);
+  liveTicks(52,0,null,'COMFORT'); active();
+  assert.equal(engine.theme.id,'g22-carbon');
+  liveTicks(116,0,null,'ECO_PRO'); off();
+  await select(); liveTicks(8,0,null,'ECO_PRO'); off();
+  await clicks.BTN_ORIGINAL(); off();
+  for (const k of Object.keys(prefs)) settings.set(k,original[k]);
+  liveTicks(100); off();
+  console.log('Drive-mode assignments, deferred swap until Park and BMW original in Eco Pro passed.');
 }
 async function faultTests() {
   const cancel = async event => {
@@ -198,7 +363,7 @@ async function faultTests() {
     links[GEAR].available=true; renderer.cuts=true; renderer.ready=true; renderer.emit('ready');
     liveTicks(12,25); off(); liveTicks(8); off();
   };
-  for (const id of [SPEED,CDS,KOMBI]) {
+  for (const id of [SPEED,CDS]) {
     await cancel(()=>liveTicks(9,25,id));
     await cancel(()=>watchOpts[id].onUnavailable());
   }
@@ -207,12 +372,6 @@ async function faultTests() {
   await cancel(()=>speed(65535));
   await cancel(()=>speed(undefined));
   await cancel(()=>rpm(65535));
-  cutEvents=[];
-  await cancel(()=>cc(0,65534,275));
-  assert.ok(cutEvents[0].rect && cutEvents[0].active>0);
-  assert.ok(!cutEvents[1].rect && cutEvents[1].active===0);
-  await cancel(()=>cc(0,65535));
-  await cancel(()=>fields[KOMBI].statusMenuCCMessage({numberCheckControlMessage1:0}));
   await cancel(()=>selector('N')); // inconsistent transition from Drive at speed
   await cancel(()=>selector('NP'));
   await cancel(()=>selector(null));
@@ -226,12 +385,13 @@ async function faultTests() {
   await cancel(()=>{renderer.ready=false; renderer.emit('disconnected')});
   await cancel(()=>renderer.emit('layer',1,'error','simulated'));
   await cancel(()=>renderer.emit('refused','effect',1,'simulated'));
+  await cancel(()=>renderer.emit('refused','cutout',1,'simulated'));
   await cancel(()=>renderer.emit('layer',1,'stalled','simulated'));
   await cancel(()=>renderer.emit('target','panel','unavailable'));
   await cancel(()=>renderer.emit('target','panel','idle'));
   await cancel(()=>{renderer.cuts=false});
   renderer.cuts=true;
-  console.log('Stale or invalid inputs, warnings, inconsistent gear changes, provider loss, demo, clock, panic and renderer failures release the panel. Recovery stays off.');
+  console.log('Stale or invalid motion inputs, inconsistent gear changes, required provider loss, demo, clock, panic and renderer failures release the panel. Recovery stays off.');
 }
 async function startupTests() {
   const bg = {app:{},dataDir,spec,log,settings,signals:ctx.signals,onPanic:ctx.onPanic};
@@ -242,9 +402,10 @@ async function startupTests() {
     await Promise.resolve();
   };
   assert.equal(data.startWithCar,'off');
+  for (const n of Array.from({length:7},(_,i)=>i+1)) assert.ok(settings.item('readout'+n));
   assert.equal(req('../package.json').mguAppStartType,'autostart');
   assert.ok(!clicks.BTN_SHOW && !clicks.BTN_MODE_TEST && !tap['theme-try']);
-  assert.ok(!spec.settings.some(x=>x.key==='units'));
+  assert.ok(settings.item('units').options.every(([,name])=>name.includes('km/h') && name.includes('L')));
   data.units='mph-fahrenheit'; data.show='on'; // legacy profile
   await reboot(true); liveTicks(16); off(); assert.equal(data.show,'off');
   await select(); liveTicks(48); active();
@@ -258,8 +419,10 @@ async function startupTests() {
   liveTicks(480,32); active();
   await reboot(); liveTicks(36,25); off(); liveTicks(24); off(); // no late activation
   await reboot(); now+=61000; liveTicks(24); off();
-  await reboot(); liveTicks(10,0,KOMBI); off();
-  liveTicks(48); active(); assert.equal(engine.theme.id,key);
+  await reboot(); links[KOMBI].available=false;
+  liveTicks(48,0,KOMBI); active(); assert.equal(engine.theme.id,key);
+  links[KOMBI].available=true;
+  await reboot(); cc(275); liveTicks(48,0,KOMBI); active(); assert.equal(engine.theme.id,key);
   await reboot(true); liveTicks(48); active(); assert.equal(engine.theme.id,key);
   await clicks.BTN_ORIGINAL(); off(); assert.equal(data._restoreLayout,'');
   await reboot(); assert.equal(engine,null);
@@ -272,13 +435,25 @@ async function startupTests() {
 async function test() {
   Date.now = () => now;
   vm.runInNewContext(fs.readFileSync(filename,'utf8'), {...env,
-    require:id=>substitutes[id]||req(id), setInterval(f,ms){if (ms===250) pause=f}
+    require:id=>substitutes[id]||req(id), setInterval(f,ms){
+      if (ms===250) pause=f;
+      if (ms===100 && !sampleSport) sampleSport=f;
+    }
   }, {filename});
   await start(ctx);
   await Promise.resolve();
   await pickerTests();
+  await geometryTests();
+  await modeTests();
   await faultTests();
   await startupTests();
+  assert.deepEqual(uncovered,[]);
+  assert.ok(cutEvents.some(e=>e.rect && e.active===0));
+  for (const e of cutEvents) {
+    assert.equal(e.panel,'panel');
+    assert.equal(e.id,1);
+    if (e.rect) assert.deepEqual({...e.rect},windowRect);
+  }
 }
 test().catch(e=>{console.error(e.stack);process.exitCode=1}).finally(()=>{
   Date.now=nativeNow;

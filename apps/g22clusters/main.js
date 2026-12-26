@@ -11,7 +11,7 @@
  * the kit builds from app.json. With "Online store" on, its Store tab offers
  * the themes of idv7lol.com (store.js), while the car is parked.
  *
- * 1.7.0: one selection applies a bundled layout. Restoring a previously
+ * 1.8.0: one selection applies a bundled layout. Restoring a previously
  * confirmed selection at startup is optional. Both paths require live Park.
  */
 const fs = require('fs');
@@ -27,7 +27,9 @@ const tz = require('./tz');
 const index = require('./themes_index');
 const SHADERS = require('./shaders');
 const { ThemeLibrary, UsbWatcher, PREFIX } = require('./usb_themes');
-const { applyUnits } = require('./units');
+const units = require('./units');
+const extras = require('./extras');
+const panelView = require('./viewport');
 const themeOptions = require('./options');
 const { Store } = require('./store');
 const net = require('./net');
@@ -48,6 +50,7 @@ const APP_ID = 'g22clusters';
 const builtIn = require('./panels');
 const formatLabel = getLanguage() === 'zh-CN' ? translate : page.ascii;
 const STORE_TAB = page.MODERN_TABS.indexOf('Store');
+const SPORT_TAB = page.MODERN_TABS.indexOf('Sport');
 const DATA_TAB = page.MODERN_TABS.indexOf('Data');
 // the store looks for the catalog, then for themes sent from a phone, this often while it shows
 const STORE_LOOK_MS = 15000;
@@ -96,6 +99,9 @@ async function runClusters(ctx) {
 
     // Never import a 1.6.0 display preference as startup consent.
     if (settings.get('show') === 'on') settings.set('show', 'off');
+    // Older profiles could have a speed preset labelled in miles.
+    if (['canada', 'metric', 'custom'].indexOf(settings.get('units')) < 0)
+      settings.set('units', 'custom');
     const saved = () => settings.get('_restoreLayout') || '';
     const remember = (key) => {
       if (saved() !== key) settings.set('_restoreLayout', key);
@@ -142,12 +148,16 @@ async function runClusters(ctx) {
         Date.now(),
         Number(settings.get('utcOffset')) || 0,
       );
-    // Observe raw Check Control slots, including invalid states.
+    let sportVisible = false;
+    // Check Control slots provide optional status, independent of the window.
     const vehicle = startVehicle(ctx, {
       parkCheck,
       redline: 7000,
       // The raw KombiIF callback is monitored by parkCheck.watch before dispatch.
-      wanted: () => (showing() && current ? current.theme.signals : []),
+      wanted: () => {
+        const ids = showing() && engine ? engine.theme.signals : [];
+        return sportVisible ? ids.concat(['engine.intake.temp', 'engine.boost']) : ids;
+      },
     });
 
     const library = new ThemeLibrary({ dataDir: ctx.dataDir || process.cwd(), log });
@@ -175,7 +185,8 @@ async function runClusters(ctx) {
       log.warn('theme ' + settings.get(THEME) + ' failed, using the first bundled one: ' + e);
       current = loadTheme(index.themes[0].id);
     }
-    // Manual selection wins. Drive-mode assignments are used for startup.
+    // Only commit changes while parked. An active selection survives movement.
+    let dirtyLayout = false;
     const modeFilter = new driveThemes.ModeFilter();
     let choice = { key: current.key, mode: null, factory: false, from: 'theme' };
     let loadError = ''; // why the theme wanted could not be loaded, for the page
@@ -193,7 +204,7 @@ async function runClusters(ctx) {
       if (look) values.colour = look.colour;
       return values;
     };
-    const paletteId = () => {
+    const basePaletteId = () => {
       const look = modeLook();
       if (look) return look.palette;
       const manual = settings.get('palette');
@@ -213,12 +224,14 @@ async function runClusters(ctx) {
       return sel.default;
     };
 
-    // Always use metric bindings, even on a car reporting US or UK preferences.
-    const groups = () => [];
+    const paletteId = () => extras.paletteId(basePaletteId(), settings, vehicle.store);
+    const groups = () => units.unitGroups(settings);
+    const temperatureText = (v) => units.readout(v, 'temperature', settings);
     const themeShown = () => {
       const values = currentChoices();
       shownColour = values.colour;
-      return themeOptions.applyOptions(applyUnits(current.theme, groups()), values, groups());
+      const base = themeOptions.applyOptions(current.theme, values, []);
+      return extras.apply(units.applyUnits(base, groups()), settings, vehicle.store, utcOffset());
     };
 
     let cutOpen = false; // the Check Control cut-out is open (followCheckControl)
@@ -238,7 +251,7 @@ async function runClusters(ctx) {
     const client = new ClusterRender(APP_ID);
     function available() {
       return !stopAll &&
-        client.ready && !client.quarantine && settings.get('demo') === 'off' &&
+        client.ready && !client.quarantine && settings.get('demo') !== 'on' &&
         !vehicle.car.data().demo && vehicle.live() && !vehicle.hold();
     }
     function parked() {
@@ -247,14 +260,17 @@ async function runClusters(ctx) {
     function liveIssue(now) {
       if (!available()) return 'Live vehicle data and a connected renderer are required. Turn demo off.';
       if (!client.cuts) return 'Update cluster-render for Check Control support.';
-      if (!parkCheck.liveFeeds()) return 'Waiting for vehicle and Check Control connections.';
+      if (!/(^|,)panel:1920x720(,|$)/.test(String(client.targets || '')))
+        return 'BMW message window requires a 1920 x 720 panel.';
+      if (!parkCheck.liveFeeds()) return 'Waiting for speed, gear and RPM connections.';
       return session.issue(now);
     }
     function permitted() {
       if (!session.active()) return false;
       const now = Date.now();
       const wasReady = session.ready;
-      const reason = liveIssue(now) || (session.key !== current.key && 'Layout changed.') ||
+      const reason = liveIssue(now) || (!cutOpen && 'BMW message window unavailable.') ||
+        (session.key !== current.key && 'Layout changed.') ||
         session.checkPanel(engine, parkCheck.ready(now), now);
       if (reason) {
         if (engine.failed === engine.theme) rendererFault(reason);
@@ -271,6 +287,8 @@ async function runClusters(ctx) {
       theme: themeShown(),
       fonts: current.fonts,
       paletteId,
+      shiftSettings: settings,
+      viewport: () => panelView.create(settings.get('driverCamera') === 'on', settings.get('keepStrip') !== 'off'),
       // Renderer grace periods cannot override a lost vehicle signal.
       enabled: permitted,
       onTickError: () => rendererFault('Layout update failed.'),
@@ -284,7 +302,7 @@ async function runClusters(ctx) {
       // plain lines of text as the renderer's text layers, where it has them (cluster-render 0.8.11)
       textLayers: () => settings.get('textLayers') === 'on',
       utcOffsetMinutes: utcOffset,
-      // Never cover the car's bottom strip, including for upgraded settings.
+      // Keep every dial inside the original logical drawing bounds.
       stripY: () => STRIP_Y,
       hold: vehicle.hold,
       settleMs: SETTLE_MS,
@@ -351,7 +369,7 @@ async function runClusters(ctx) {
           if (!session.active() || reapply) {
             endDisplay();
             engine.setTheme(themeShown(), current.fonts);
-            if (reapply) selectLayout(current.key, false);
+            if (reapply) selectLayout(restoreKey || current.key, false);
           }
           redraw();
         },
@@ -401,8 +419,10 @@ async function runClusters(ctx) {
         }
         choice = next;
         loadError = '';
-        if (changed || shownColour !== currentChoices().colour || engine.failed === engine.theme)
+        if (dirtyLayout || changed || shownColour !== currentChoices().colour || engine.failed === engine.theme) {
           engine.setTheme(themeShown(), current.fonts);
+          dirtyLayout = false;
+        }
         return true;
       } catch (e) {
         loadError = 'Could not load ' + key + '. Pick another theme.';
@@ -410,7 +430,7 @@ async function runClusters(ctx) {
         return false;
       }
     }
-    function selectLayout(key, automatic) {
+    function selectLayout(key, automatic, filteredMode) {
       pending = '';
       if (!parked()) {
         layoutNote = 'Choose in Park at zero speed with live data and demo off.';
@@ -423,11 +443,19 @@ async function runClusters(ctx) {
         return;
       }
       const m = vehicle.store.get('drive.mode');
-      const mode = m && m.valid ? m.value : null;
-      const next = automatic ? driveThemes.choose(settings, mode, key, knownKey) :
-        {key, mode, factory: false, from: 'theme'};
-      if (next.factory || !bundled(next.key)) return;
-      if (session.active() && session.key === next.key) return;
+      const mode = filteredMode || (m && m.valid ? m.value : null);
+      const next = driveThemes.choose(settings, mode, key, knownKey);
+      if (next.factory) {
+        endDisplay();
+        layoutNote = 'BMW original assigned in ' + driveThemes.modeName(mode) + '. Select again in another mode.';
+        return;
+      }
+      if (!bundled(next.key)) return;
+      if (session.active() && session.key === next.key && !dirtyLayout && choice.mode === mode) {
+        restoreKey = key;
+        if (session.ready) remember(key);
+        return;
+      }
       endDisplay();
       if (!automatic) guard.clear();
       // Disarm before a new layout loads. Only a fresh panel acknowledgement
@@ -438,6 +466,7 @@ async function runClusters(ctx) {
       if (layoutNote || !parked()) return;
       restoreKey = key;
       session.start(current.key, Date.now());
+      followCheckControl();
       permitted();
       log.info((automatic ? 'restored ' : 'selected ') + current.key);
     }
@@ -446,8 +475,10 @@ async function runClusters(ctx) {
       const m = vehicle.store.get('drive.mode');
       const mode = modeFilter.update(m && m.valid ? m.value : null, now);
       if (session.active()) {
-        if (choice.from === 'mode' && driveThemes.choose(settings, mode, pickedKey(), knownKey).factory)
-          endDisplay('BMW original is assigned to this drive mode.');
+        if (!parked() || !session.ready) return;
+        const changedMode = settings.get('byMode') === 'on' && mode &&
+          m && m.valid && mode === m.value && mode !== choice.mode;
+        if (dirtyLayout || changedMode) selectLayout(restoreKey || pickedKey(), false, mode);
         return;
       }
       // This is one startup opportunity, never a reconnect or return-to-P switch.
@@ -459,21 +490,20 @@ async function runClusters(ctx) {
       }
       if (parked() && !liveIssue(now)) selectLayout(pending, true);
     }
-    // A permanent hole would erase part of the speed readout on Corsa.
-    // Request the factory window first, then drop every layer synchronously.
-    session.onWarning = () => {
-      cutOpen = true;
+    // Set the native opening BEFORE any layer, including when no Check
+    // Control list is published. Release it only after removing our layers.
+    function followCheckControl() {
+      const want = session.active();
+      if (want === cutOpen) return;
       try {
-        client.cutout('panel', checkControl.WINDOW, checkControl.CUTOUT_ID);
+        client.cutout('panel', want ? checkControl.WINDOW : null, checkControl.CUTOUT_ID);
+        cutOpen = want;
       } catch (e) {
-        log.warn('Warning window unavailable: ' + e);
+        log.warn('BMW window unavailable: ' + e);
+        if (want) rendererFault('BMW message window unavailable.');
+        else cutOpen = false;
       }
-    };
-    const followCheckControl = () => {
-      if (session.active() || !cutOpen) return;
-      client.cutout('panel', null, checkControl.CUTOUT_ID);
-      cutOpen = false;
-    };
+    }
     followChoice();
     setInterval(() => {
       // Also check when the renderer is idle. A lost signal never auto-resumes.
@@ -485,6 +515,10 @@ async function runClusters(ctx) {
     setInterval(() => { if (engine.shown) client.status(); }, 5000);
     if (!ui) return; // headless automatic start, no screen APIs or USB tasks
 
+    const sport = new extras.Sport(settings, vehicle.store, utcOffset);
+    setInterval(() => {
+      sport.sample(Date.now(), vehicle.live() && !vehicle.car.data().demo && !vehicle.hold());
+    }, 100);
     // "Record drives": the signals to a recording the Studio replays (drive_recorder.js)
     const recorder = new DriveRecorder({ dataDir: ctx.dataDir || process.cwd(), log });
     const recordOn = () =>
@@ -718,17 +752,33 @@ async function runClusters(ctx) {
       return show();
     }
 
+    let presetChanging = false;
+    const refreshKeys = extras.layoutKeys.concat([
+      'driverCamera', 'keepStrip', 'temperature', 'pressure', 'power', 'byMode', 'timeZone', 'utcOffset',
+    ]);
     settings.onChange((k) => {
+      if (k === 'units' && settings.get(k) !== 'custom' && !presetChanging) {
+        const canada = settings.get(k) === 'canada';
+        presetChanging = true;
+        try {
+          settings.set('temperature', 'celsius');
+          settings.set('pressure', canada ? 'psi' : 'bar');
+          settings.set('power', canada ? 'hp' : 'kw');
+        } finally { presetChanging = false; }
+      }
+      if (['temperature','pressure','power'].indexOf(k) >= 0 && !presetChanging &&
+          settings.get('units') !== 'custom') settings.set('units', 'custom');
+      if (refreshKeys.indexOf(k) >= 0 || /^modeTheme/.test(k)) dirtyLayout = true;
       redraw();
       if (k === THEME) selectLayout(settings.get(THEME), false);
       if (k === 'startWithCar') pending = '';
-      if (k === 'demo' && settings.get(k) !== 'off') endDisplay('Demo data enabled.');
+      if (k === 'demo' && settings.get(k) === 'on') endDisplay('Demo data enabled.');
       if (k === 'palette' && parked()) {
         if (shownColour !== currentChoices().colour) {
           const reapply = session.active();
           endDisplay();
           engine.setTheme(themeShown(), current.fonts);
-          if (reapply) selectLayout(current.key, false);
+          if (reapply) selectLayout(restoreKey || current.key, false);
         } else engine.recolour();
       }
       // the store switched off: nothing more comes from the site, a download under way too
@@ -747,8 +797,9 @@ async function runClusters(ctx) {
       const vs = vehicle.status();
       const state = stateNow();
       const signals = vehicle.store;
-      const pid = paletteId();
+      const pid = basePaletteId();
       const modern = !classic();
+      sportVisible = modern && tab === SPORT_TAB;
       if (modern && tab === 0) {
         // the Theme setting's theme, which the cluster shows unless a drive mode chose another
         const keys = themeKeys();
@@ -780,10 +831,13 @@ async function runClusters(ctx) {
         });
       } else if (modern && tab === STORE_TAB) {
         page.storePage(cv, t, storeModel());
+      } else if (sportVisible) {
+        sport.draw(cv, t, Date.now());
       } else if (modern && tab === DATA_TAB) {
         const litres = signals.number('fuel.volume');
         const range = signals.number('vehicle.range');
         page.dataPage(cv, t, {
+          temperatureText,
           format: formatLabel,
           layer: G.layer,
           theme: { theme: current.theme, palette: pid, pic: pictureOf(current.key) },
@@ -792,7 +846,7 @@ async function runClusters(ctx) {
           source: vs.demo ? 'Demo' : vehicle.live() ? 'Live' : 'Not live',
           speed: signals.number('vehicle.speed'),
           rpm: signals.number('engine.rpm'),
-          redline: 7000,
+          redline: Number(settings.get('redlineRpm')) || 7000,
           gear: text('transmission.gear'),
           programme: text('transmission.mode'),
           fuelPct: signals.number('fuel.level'),
@@ -814,16 +868,16 @@ async function runClusters(ctx) {
             current.theme.layers +
             ' layers  ·  ' +
             current.theme.compiledWith,
+          warningLine: (cutOpen ? 'Window reserved' : 'BMW original') + '  ·  ' + session.warningStatus(now),
+          mapLine: st.map || 'Available in Atlas and RS Dynamic with Maps on cluster',
           rendererLine:
             (st.connected ? 'connected (' + st.backend + ')' : 'not connected') +
             '  ·  panel: ' +
             st.target +
             '  ·  refused ops: ' +
             st.refused +
-            (st.map ? '  ·  map: ' + String(st.map).slice(0, 48) : '') +
             (st.textLayers ? '  ·  text layers: ' + st.textLayers : '') +
-            (st.connected ? '  ·  cut-outs: ' + (client.cuts ? 'yes' : 'no') : '') +
-            (cutOpen ? ' (Check Control area free)' : ''),
+            (st.connected ? '  ·  cut-outs: ' + (client.cuts ? 'yes' : 'no') : ''),
           carLine:
             (vs.demo ? 'DEMO' : vehicle.live() ? 'live' : 'not live') +
             '  ·  ' +
@@ -833,10 +887,9 @@ async function runClusters(ctx) {
             ' rpm  ·  gear ' +
             (text('transmission.gear') || '-') +
             '  ·  oil ' +
-            page.fmt(signals.number('engine.oil.temp')) +
-            '°  ·  coolant ' +
-            page.fmt(signals.number('engine.coolant.temp')) +
-            '°',
+            temperatureText(signals.number('engine.oil.temp')) +
+            '  ·  coolant ' +
+            temperatureText(signals.number('engine.coolant.temp')),
           modeLine:
             (text('drive.mode') || '-') +
             '  ·  shift programme ' +
@@ -906,7 +959,9 @@ async function runClusters(ctx) {
             t.dim,
           );
       }
-      if (modern) G.frame(cv, t, page.MODERN_TABS, tab, [vs.demo && { text: 'DEMO' }]);
+      if (modern) G.frame(cv, t, page.MODERN_TABS, tab, [
+        { text: units.clockText(Date.now(), utcOffset(), settings) }, vs.demo && { text: 'DEMO' },
+      ]);
       return cv;
     }
 
@@ -916,6 +971,7 @@ async function runClusters(ctx) {
       const state = stateNow();
       const modern = !classic();
       const parts = [
+        Math.floor(Date.now() / 60000), session.warningStatus(Date.now()),
         modern ? 'm' + tab : 'c' + textPageNo,
         state.label,
         state.detail,
@@ -949,7 +1005,8 @@ async function runClusters(ctx) {
           storeOn() ? store.blocked() : '',
           it ? store.statusOf(it) : '',
         );
-      } else if (modern && tab === DATA_TAB)
+      } else if (modern && tab === SPORT_TAB) parts.push(Math.floor(Date.now() / 250));
+      else if (modern && tab === DATA_TAB)
         parts.push(
           n('vehicle.speed', 1),
           n('engine.rpm', 20),
@@ -1069,7 +1126,10 @@ async function runClusters(ctx) {
     });
     if (ctx.onLayout) ctx.onLayout(redraw);
     ui.onVisible((name, on) => {
-      if (name === 'MAIN' && on) redraw();
+      if (name === 'MAIN') {
+        sportVisible = !!on && !classic() && tab === SPORT_TAB;
+        if (on) redraw();
+      }
     });
     if (ui.onFocus)
       ui.onFocus((name, on) => {

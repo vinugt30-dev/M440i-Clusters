@@ -58,18 +58,19 @@ class LiveSession {
       now, 'Engine speed data lost.');
   }
   warnings(v, now) {
-    // 0 or 65534 is an empty slot. Unknown, missing or active = release the panel.
-    const clear = !!v && [1, 2, 3].every((i) => {
-      const n = v['numberCheckControlMessage' + i];
-      return n === 0 || n === 65534;
-    });
-    if (!clear && this.active() && this.onWarning) this.onWarning();
-    this.sample('warnings', clear, now, 'Check Control message or unavailable warning data.');
+    // The factory display renders these independently through a permanent
+    // opening. Slot IDs are telemetry only, never an instruction to dismiss.
+    const slots = [1, 2, 3].map((i) => v && v['numberCheckControlMessage' + i]);
+    this.at.warnings = slots.every((n) => word(n, 65534)) ? now : null;
+    this.ids = slots.filter((n) => n > 0 && n < 65534);
+  }
+  warningStatus(now) {
+    if (!recent(this.at.warnings, now)) return 'BMW message list unavailable';
+    return this.ids.length ? 'BMW message IDs ' + this.ids.join(', ') : 'No BMW messages listed';
   }
   issue(now) {
     if (!recent(this.at.speed, now)) return 'Waiting for live speed.';
     if (!recent(this.at.rpm, now)) return 'Waiting for live engine speed.';
-    if (!recent(this.at.warnings, now)) return 'Check Control must be available and clear.';
     return '';
   }
   // Never start a delayed first frame after departure. Only a fresh target
