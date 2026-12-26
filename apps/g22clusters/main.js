@@ -280,6 +280,40 @@ async function runClusters(ctx) {
       if (!wasReady && session.ready) remember(restoreKey);
       return true;
     }
+    // Capture before engine listeners can replace a rejected texture or font.
+    // Never let diagnostics interrupt the existing fault and shutdown handlers.
+    let lastFault = [];
+    let captured = false;
+    function captureFault(kind, ref, reason) {
+      try {
+        if (captured || !session.active()) return;
+        const clean = (v, n) => String(v == null ? '' : v).slice(0, n)
+          .replace(/[\x00-\x1f\x7f]/g, ' ').trim();
+        let key = 'unmapped';
+        if (ref && kind.indexOf('refused ') !== 0) {
+          const piece = engine.pieces.find(p => p.ref === ref);
+          const image = engine.images.find(i => i.ref === ref || i.asset === ref);
+          const font = Object.keys(engine.fontRefs).find(f => engine.fontRefs[f] === ref);
+          if (piece) key = 'piece ' + piece.piece.key;
+          else if (image) key = 'image ' + image.img.key;
+          else if (font) key = 'font ' + font;
+        }
+        const detail = clean(reason, 192) || 'No reason supplied';
+        lastFault = [
+          'Last fault  ' + clean(current.theme.name, 28) + ' / ' + clean(kind, 32),
+          'Ref ' + (clean(ref, 16) || '?') + ' / ' + clean(key, 46),
+          'Reason  ' + detail.slice(0, 64)
+        ];
+        for (let i = 64; i < detail.length; i += 64) lastFault.push(detail.slice(i, i + 64));
+        captured = true;
+      } catch (_) {
+        // Best effort only. Do not change renderer state.
+      }
+    }
+    client.on('layer', (ref, state, reason) => {
+      if (state === 'error' || state === 'stalled') captureFault(state, ref, reason);
+    });
+    client.on('refused', (op, ref, reason) => captureFault('refused ' + op, ref, reason));
     engine = new ClusterEngine({
       client,
       log,
@@ -328,9 +362,9 @@ async function runClusters(ctx) {
       session.panel(state, disabled, engine.shown);
       if (state === 'unavailable') endDisplay('Cluster unavailable.');
     });
-    client.on('refused', () => rendererFault('Renderer refused a request.'));
+    client.on('refused', () => rendererFault('Request refused. See Renderer.'));
     client.on('layer', (ref, state) => {
-      if (state === 'error' || state === 'stalled') rendererFault('Renderer layer failed.');
+      if (state === 'error' || state === 'stalled') rendererFault('Layer failed. See Renderer.');
     });
     // cluster-render 0.9.0: an app whose layers keep making the cluster restart is kept off it until
     // the next ignition cycle; '' = the connection that said so is gone.
@@ -465,6 +499,7 @@ async function runClusters(ctx) {
       layoutNote = liveIssue(Date.now());
       if (layoutNote || !parked()) return;
       restoreKey = key;
+      captured = false;
       session.start(current.key, Date.now());
       followCheckControl();
       permitted();
@@ -922,9 +957,9 @@ async function runClusters(ctx) {
           raw: Object.keys(vs.raw).map((k) => k + ': ' + vs.raw[k]),
           connected: st.connected,
           quarantine: st.quarantine,
-          lines: (engine.rendererStatus || 'open this page with the layout showing')
+          lines: lastFault.concat((engine.rendererStatus || 'open this page with the layout showing')
             .split('\n')
-            .filter((l) => !/effect of idv7lol/.test(l)),
+            .filter((l) => !/effect of idv7lol/.test(l))),
           footer:
             'messages sent: ' +
             st.messages +
@@ -982,7 +1017,7 @@ async function runClusters(ctx) {
         ctx.theme().name,
         Math.round(dragX / 4),
         groups().join(','),
-        layoutNote,
+        layoutNote, lastFault.join("|"),
         settings.get(THEME),
         parked(),
       ];
