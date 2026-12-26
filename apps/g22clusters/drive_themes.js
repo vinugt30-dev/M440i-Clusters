@@ -1,7 +1,7 @@
 // M440i Clusters changes, 2026-12-26. Based on idv7lol 0.2.38. GPL-3.0-or-later.
 'use strict';
 /**
- * drive_themes.js - a theme per drive mode, and "Try 10 s" in the Themes tab.
+ * drive_themes.js - optional drive-mode assignments at startup.
  *
  * The driver picks, for each drive mode the car reports (signals.js driveModeOf / mEngineModeOf:
  * the drive.mode values COMFORT, SPORT, SPORT_PLUS, ECO_PRO, ADAPTIVE, TRACK), the Theme
@@ -12,7 +12,7 @@
  * change: a layout change rebuilds the cluster's layers, so a driver flicking through the modes
  * sees one change, not one for each mode passed.
  *
- * Both the selected theme and the assigned mode can be tried while parked.
+ * An explicit selection wins over the automatic choice.
  * All display eligibility checks are in main.js and park_check.js.
  *
  * Node 8: CommonJS, ES2017, builtins only.
@@ -30,7 +30,6 @@ const MODES = [
 ];
 const HOLD_MS = 6000;
 const GAP_MS = 20000;
-const PREVIEW_MS = 10000;
 /** What a mode setting holds for "the Theme setting's theme" and for the factory cluster. */
 const SAME = 'theme';
 const FACTORY = 'factory';
@@ -112,43 +111,16 @@ function choose(settings, mode, themeKey, known) {
   return { key: themeKey, mode, factory: false, from: 'theme' };
 }
 
-/** "Try 10 s": one theme on the cluster for PREVIEW_MS. */
-class Preview {
-  constructor(ms) {
-    this.ms = isNum(ms) ? ms : PREVIEW_MS;
-    this.key = null;
-    this.until = 0;
-  }
-  start(key, now) {
-    this.key = key;
-    this.until = now + this.ms;
-  }
-  stop() {
-    this.key = null;
-  }
-  /** The key on trial now, or null (it ends by itself after ms). */
-  active(now) {
-    if (this.key !== null && (now >= this.until || now < this.until - this.ms)) this.key = null;
-    return this.key;
-  }
-  /** Whole seconds left, 0 when none. */
-  left(now) {
-    return this.active(now) === null ? 0 : Math.ceil((this.until - now) / 1000);
-  }
-}
-
 module.exports = {
   MODES,
   HOLD_MS,
   GAP_MS,
-  PREVIEW_MS,
   SAME,
   FACTORY,
   modeName,
   settingOf,
   ModeFilter,
   choose,
-  Preview,
 };
 
 // M440i built-in themes. Only the matched automatic mapping may override the colour.
@@ -179,8 +151,8 @@ const usbModePresets = {
     "colour": "red"
   }
 };
-function modePreset(choice, current, trial, palette) {
-  if (trial !== null || choice.factory || choice.from !== 'mode' ||
+function modePreset(choice, current, palette) {
+  if (choice.factory || choice.from !== 'mode' ||
       (palette && palette !== 'auto')) return null;
   const look = usbModePresets[choice.mode];
   if (!look || look.key !== choice.key || look.key !== current.key) return null;

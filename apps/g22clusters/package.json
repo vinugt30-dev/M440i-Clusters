@@ -2,7 +2,7 @@
   "name": "g22clusters",
   "license": "GPL-3.0-or-later",
   "private": true,
-  "version": "1.6.1",
+  "version": "1.7.0",
   "type": "commonjs",
   "engines": {
     "node": ">=8.7.0"

@@ -177,14 +177,18 @@ class Car {
         if (groups.includes('gear')) {
             add('de.bmw.infrastructure.VehicleInformation', 'statusGearboxDrive', (v) => {
                 const g = gearOf(v && v.statusActualGearDrive), s = stageOf(v && v.statusActualStageDrive);
-                if (parkCheck) parkCheck.gear('stage', s === 'P' && (g === 0 || (v && v.statusActualGearDrive === undefined)), Date.now());
+                if (parkCheck) parkCheck.gear('stage', s === 'P' && (g === 0 || (v && v.statusActualGearDrive === undefined)), Date.now(),
+                    s === 'D' && (g === undefined ? v.statusActualGearDrive === undefined : Number.isInteger(g) && g >= 0 && g <= 8),
+                    s === 'R' && g === -1 ? 'R' : s === 'N' && g === 0 ? 'N' : null);
                 if (s !== undefined) put('stage', s);
                 if (g !== undefined) { put('gear', g); this.selOwns = false; }
             });
             const selSeen = [];
             add('de.bmw.infrastructure.VehicleInformation', 'DataPowerTrain2', (v) => {
                 const raw = v && v.statusGearSelectionDrive, sel = selectionOf(raw);
-                if (parkCheck) parkCheck.gear('selection', !!sel && sel.stage === 'P', Date.now());
+                if (parkCheck) parkCheck.gear('selection', !!sel && sel.stage === 'P', Date.now(),
+                    !!sel && sel.stage === 'D' && Number.isInteger(sel.gear) && sel.gear >= 1 && sel.gear <= 8,
+                    sel && (sel.stage === 'R' || sel.stage === 'N') ? sel.stage : null);
                 if (selSeen.length < 12 && selSeen.indexOf(String(raw)) < 0) { selSeen.push(String(raw)); this.log.info('gear selection: ' + JSON.stringify(raw)); }
                 if (!sel) {
                     // no value ("INITIALISIERUNG"): a manual sends "R" with reverse in and this otherwise, so the

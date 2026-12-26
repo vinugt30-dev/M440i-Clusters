@@ -6,12 +6,12 @@
       "kind": "app",
       "path": "apps/g22clusters",
       "title": "M440i Clusters",
-      "description": "Sixteen built-in display themes inspired by the G22. Independent idv7lol edition for iDrive 7.",
+      "description": "16 metric layouts for iDrive 7. Select in Park. Optional startup. Experimental, closed courses only.",
       "mguHmi": [
         "ID7"
       ],
       "requires": {
-        "cluster-render": "0.8.7",
+        "cluster-render": "0.8.15",
         "mgu-deploy": "0.8.27"
       },
       "build": {

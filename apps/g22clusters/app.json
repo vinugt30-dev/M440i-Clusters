@@ -1,8 +1,8 @@
 {
   "id": "g22clusters",
   "title": "M440i Clusters",
-  "description": "Sixteen built-in display themes inspired by the G22. Independent idv7lol edition for iDrive 7.",
-  "version": "1.6.1",
+  "description": "16 metric layouts for iDrive 7. Select in Park. Optional startup. Experimental, closed courses only.",
+  "version": "1.7.0",
   "maxDiskUsage": 52428800,
   "mguInternet": true,
   "vendor": "custom",
@@ -114,8 +114,8 @@
       "title": "M440i Clusters",
       "buttons": [
         [
-          "BTN_MODE_TEST",
-          "Mode test"
+          "BTN_ORIGINAL",
+          "BMW original"
         ],
         [
           "BTN_THEME",
@@ -206,6 +206,22 @@
         [
           "g22-stealth",
           "Stealth"
+        ]
+      ]
+    },
+    {
+      "key": "startWithCar",
+      "label": "Start with car",
+      "type": "choice",
+      "default": "off",
+      "options": [
+        [
+          "off",
+          "Off · choose a theme each session"
+        ],
+        [
+          "on",
+          "On · restore in Park"
         ]
       ]
     },
@@ -926,62 +942,6 @@
       ]
     },
     {
-      "key": "bottomStrip",
-      "label": "Bottom strip",
-      "type": "choice",
-      "default": "car",
-      "options": [
-        [
-          "car",
-          "The car's own (no black boxes)"
-        ],
-        [
-          "layout",
-          "Covered by the layout (may leave black boxes)"
-        ]
-      ]
-    },
-    {
-      "key": "units",
-      "label": "Units",
-      "type": "choice",
-      "default": "auto",
-      "options": [
-        [
-          "auto",
-          "Auto (the car's own)"
-        ],
-        [
-          "metric",
-          "km/h, °C, bar"
-        ],
-        [
-          "mph-celsius",
-          "mph, °C, bar"
-        ],
-        [
-          "mph-fahrenheit",
-          "mph, °F, psi"
-        ]
-      ]
-    },
-    {
-      "key": "sweep",
-      "label": "Start-up sweep",
-      "type": "choice",
-      "default": "on",
-      "options": [
-        [
-          "on",
-          "On"
-        ],
-        [
-          "off",
-          "Off"
-        ]
-      ]
-    },
-    {
       "key": "map",
       "label": "Map in the theme",
       "type": "choice",
@@ -994,22 +954,6 @@
         [
           "off",
           "Off"
-        ]
-      ]
-    },
-    {
-      "key": "checkControl",
-      "label": "Check Control pop-ups",
-      "type": "choice",
-      "default": "on",
-      "options": [
-        [
-          "on",
-          "Keep their area free (cluster-render 0.8.15)"
-        ],
-        [
-          "off",
-          "Draw the layout there too"
         ]
       ]
     },
@@ -1368,7 +1312,8 @@
     }
   },
   "requires": {
-    "cluster-render": "0.8.7",
+    "cluster-render": "0.8.15",
     "mgu-deploy": "0.8.27"
-  }
+  },
+  "autostart": true
 }

@@ -49,46 +49,43 @@ function convert(value, from, to) {
   return canonical * b.f + b.o;
 }
 
-/**
- * The units a driver sees, as groups of a compiled theme's `units` (theme-compiler types.ts):
- * 'speed' (mph and miles), 'temperature' (°F), 'pressure' (psi). `setting` is the Units setting;
- * with 'auto' they follow the car's own board computer (signals.js carUnitsOf): its mph for speed
- * and distance, and °F and psi where it counts consumption in US miles per gallon. A car that
- * has said nothing yet shows the theme as drawn.
- */
-const SYSTEMS = {
-  metric: [],
-  'mph-celsius': ['speed'],
-  'mph-fahrenheit': ['speed', 'temperature', 'pressure'],
-};
-function unitGroups(setting, car) {
-  if (Object.prototype.hasOwnProperty.call(SYSTEMS, setting)) return SYSTEMS[setting];
-  if (!car || car.speed !== 'mph') return SYSTEMS.metric;
-  return car.consumption === 'mpg_us' ? SYSTEMS['mph-fahrenheit'] : SYSTEMS['mph-celsius'];
+// All shipped layouts are authored in km/h, km and Celsius. Even if an
+// older profile selected miles or the car reports US units, never swap in
+// the alternate pieces. Signal decoding still uses its source units.
+const SYSTEMS = { metric: [] };
+function unitGroups() {
+  return SYSTEMS.metric;
 }
 
-/**
- * `theme` with the pieces of `groups` swapped in. The theme itself is not changed; without
- * anything to swap it comes back as it is.
- */
-function applyUnits(theme, groups) {
-  const units = theme && theme.units;
-  if (!units || !groups || !groups.length) return theme;
-  const swap = {};
-  let any = false;
-  groups.forEach((g) => {
-    const set = units[g];
-    if (!set) return;
-    Object.keys(set).forEach((key) => {
-      swap[key] = set[key];
-      any = true;
+// Tank volume and fuel level are separate signals. Only the numerical
+// readout gets litres. Hands, bars and reserve conditions still need the
+// fill ratio. A missing volume must not be inferred from a guessed capacity.
+function applyUnits(theme) {
+  if (!theme || !theme.pieces || !Array.isArray(theme.signals) ||
+      theme.signals.indexOf('fuel.level') < 0) return theme;
+  let changed = false;
+  const pieces = theme.pieces.map((p) => {
+    if (p.shader !== 'text' || !p.dynamics) return p;
+    let replace = false;
+    const dynamics = p.dynamics.map((d) => {
+      const b = d.binding;
+      if (d.kind !== 'text' || !b || b.signal !== 'fuel.level' ||
+          !d.secondary || d.secondary.text !== '%') return d;
+      replace = changed = true;
+      return Object.assign({}, d, {
+        binding: Object.assign({}, b, {
+          signal: 'fuel.volume', catalogUnit: 'liter', unit: 'liter', unitSymbol: 'L',
+          scale: 1, offset: 0, rangeMin: 0, rangeMax: 254, fallback: 'dash',
+        }),
+        secondary: Object.assign({}, d.secondary, { text: 'L' }),
+      });
     });
+    return replace ? Object.assign({}, p, { dynamics }) : p;
   });
-  if (!any) return theme;
-  const pieces = theme.pieces.map((p) =>
-    Object.prototype.hasOwnProperty.call(swap, p.key) ? swap[p.key] : p,
-  );
-  return Object.assign({}, theme, { pieces });
+  if (!changed) return theme;
+  const signals = theme.signals.indexOf('fuel.volume') >= 0
+    ? theme.signals : theme.signals.concat('fuel.volume');
+  return Object.assign({}, theme, { pieces, signals });
 }
 
 module.exports = { UNITS, convert, SYSTEMS, unitGroups, applyUnits };

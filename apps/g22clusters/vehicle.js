@@ -336,6 +336,11 @@ function startVehicle(ctx, opts) {
       statusRangeTankStatus: (v) => {
         seen('statusRangeTankStatus', v);
         tank = parseTank(v);
+        // Discard earlier readings immediately if the new report contains
+        // a missing value or a sentinel. A reported zero is meaningful.
+        if (tank.litres === null) store.invalidate('fuel.volume');
+        if (tank.rangeKm === null) store.invalidate('vehicle.range');
+        if (tank.odometerKm === null) store.invalidate('vehicle.odometer');
         if (tank.litres !== null) fuel.gauge.tank(tank.litres, Date.now());
       },
       // (the trip computer's own distance: shown on the Signals page; vehicle.trip.distance is the distance
@@ -533,6 +538,7 @@ function startVehicle(ctx, opts) {
       // the demo drive has no mode, fuel or outside temperature: fill plausible values so themes show
       if (!store.get('transmission.mode')) store.set('transmission.mode', 'D', t);
       if (!store.get('drive.mode')) store.set('drive.mode', 'COMFORT', t);
+      store.invalidate('fuel.volume');
       store.set('fuel.level', 62, t);
       store.set('vehicle.range', 410, t);
       store.set('electrical.battery.voltage', 14.1, t);
@@ -606,25 +612,13 @@ function startVehicle(ctx, opts) {
       );
     }
   }, 1000);
-  /** One line for the app's page: what the fuel gauge shows and where it comes from. */
+  // The status page uses the reported tank volume, never the percentage
+  // reading or an assumed total tank capacity.
   const fuelText = () => {
-    const lv = fuel.gauge.level(Date.now(), tankSetting());
-    if (!lv) return 'no value from the car yet';
-    const litres = tank && tank.litres !== null ? tank.litres + ' l  ·  ' : '';
-    const cap = fuel.gauge.capacity(tankSetting());
-    return (
-      Math.round(lv.pct) +
-      ' %  ·  ' +
-      litres +
-      (lv.src === 'obd' ? 'from the engine unit' : 'litres over the tank') +
-      '  ·  tank ' +
-      cap.litres +
-      ' l (' +
-      cap.src +
-      ')' +
-      (tank && tank.rangeKm !== null ? '  ·  range ' + tank.rangeKm + ' km' : '') +
-      (tank && tank.reserve ? '  ·  RESERVE' : '')
-    );
+    if (!tank) return 'No tank data yet';
+    const litres = tank.litres === null ? '--' : tank.litres;
+    const range = tank.rangeKm === null ? '--' : tank.rangeKm;
+    return litres + ' L  ·  range ' + range + ' km' + (tank.reserve ? '  ·  RESERVE' : '');
   };
   const status = () => ({
     fuel: fuelText(),

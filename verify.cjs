@@ -26,6 +26,48 @@ assert.deepEqual(settings.clusterTheme.options,themes.map(x=>[x.id,x.name]));
 assert.equal(settings.clusterTheme.default, 'noctane-g22');
 const pictures = load('./thumbs').library(dir,console);
 const options = load('./options');
+const { applyUnits, unitGroups } = load('./units');
+const { SignalStore } = load('./signals');
+const meter = Object.create(load('./engine').ClusterEngine.prototype);
+meter.signals = new SignalStore();
+const groups = unitGroups('mph-fahrenheit', { speed:'mph', consumption:'mpg_us' });
+assert.deepEqual(groups,[]);
+let litreDisplays = 0;
+function checkMetric(panel) {
+  const seen = new Set();
+  for (const piece of panel.pieces) for (const d of piece.dynamics) {
+    const b = d.binding;
+    if (!b) continue;
+    seen.add(b.signal);
+    const units = {
+      'vehicle.speed':['kmh','km/h'], 'vehicle.range':['km','km'],
+      'vehicle.trip.distance':['km','km'], 'fuel.volume':['liter','L']
+    }[b.signal];
+    if (units) {
+      assert.equal(b.catalogUnit,units[0]);
+      assert.equal(b.unit || b.catalogUnit,units[0]);
+      assert.equal(b.unitSymbol,units[1]);
+      if (d.secondary) assert.equal(d.secondary.text,units[1]);
+    }
+    if (b.signal === 'fuel.level') {
+      assert.notEqual(d.kind,'text');
+      assert.equal(b.catalogUnit,'percent');
+    }
+    if (b.signal === 'fuel.volume') {
+      meter.signals.set('fuel.level',68,1000);
+      meter.signals.invalidate('fuel.volume');
+      const read = () => meter._displayText(b,d.format,1000).text;
+      assert.equal(read(),'-'); // Never substitute a percentage.
+      meter.signals.set('fuel.volume',37,1000);
+      assert.equal(read(),'37');
+      meter.signals.set('fuel.volume',0,1000);
+      assert.equal(read(),'0');
+    }
+  }
+  assert.ok(seen.has('vehicle.speed') && seen.has('vehicle.range'));
+  return seen.has('fuel.volume');
+}
+
 let registered = false;
 const sandbox = {console, Buffer, __dirname:dir, __filename:filename,
   require(id) {
@@ -58,7 +100,15 @@ for(const entry of themes) {
     count++;
   }
   const prefs=options.resolveChoices(theme,{});
-  assert.ok(options.applyOptions(theme,prefs));
+  const metric = applyUnits(theme,groups);
+  const displaysLitres = checkMetric(options.applyOptions(metric,prefs,groups));
+  if (displaysLitres) litreDisplays++;
+  for (const o of theme.options) for (const value of o.values) {
+    const next = Object.assign({},prefs,{[o.id]:value.id});
+    assert.equal(checkMetric(options.applyOptions(metric,next,groups)),displaysLitres);
+  }
   console.log('OK',entry.name);
 }
 console.log(themes.length,'themes and thumbnails,',count,'image layers checked.');
+assert.equal(litreDisplays,10);
+console.log('All layouts use km/h and km. All 10 numeric tank displays use reported litres.');

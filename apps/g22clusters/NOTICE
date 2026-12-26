@@ -1,7 +1,7 @@
-M440i Clusters, 1.6.1 (2026-12-26)
+M440i Clusters, 1.7.0 (2026-12-26)
 Independent modification of ALMSTRA/idv7lol 0.2.38.
-This version changes the trial controls, live vehicle eligibility checks,
-theme metadata, G22, Corsa, Carbon and theme import compatibility checks.
+This version adds one-tap selection, optional startup, metric displays and
+independent signal checks. It updates G22, Corsa and Carbon.
 Changes include a separate app ID, 16 packed display themes, the theme
 picker, and named drive mode choices. The upstream community themes listed
 below are absent in this distribution. The original notices are retained.

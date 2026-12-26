@@ -270,122 +270,21 @@ function drawPreview(cv, theme, pid, x, y, w, pic, layer) {
 }
 
 /**
- * What the cluster is doing, in one word and one line that says why nothing is drawn when
- * nothing is. `s`: { showing, connected, quarantine (why
- * the renderer keeps the layout off the cluster, or ''), failed, shown, hold, demo, live, theme, palette,
- * stopAll, trip (display_guard.js: the cluster restarted with the layout on it), factory (the drive mode's name when BMW original is chosen for it), trying (the name
- * of the theme on trial), tryLeft (s), loadError (a theme that could not be loaded, and why),
- * waiting ({ mode, inS }: a drive mode about to count) }.
+ * The picker and the Data tab share one display status.
  */
 function stateOf(s) {
-  if (s.stopAll)
-    return {
-      tone: 'off',
-      label: 'Stopped by Stop all',
-      detail: 'Stop all is on. Turn it off to request a new parked preview.',
-    };
-  const on = stateNow(s);
-  if (s.trying && on.tone === 'on')
-    return {
-      tone: 'on',
-      label: 'Trying ' + ascii(s.trying) + ' (' + s.tryLeft + ' s)',
-      detail: 'Press Stop to finish early. Confirm the factory display returns.',
-    };
-  if (s.trying)
-    return {
-      tone: on.tone,
-      label: on.label,
-      detail: 'Trying ' + ascii(s.trying) + ': ' + on.detail,
-    };
-  if (on.tone === 'on' && s.loadError)
-    return { tone: 'bad', label: 'Theme failed to load', detail: ascii(s.loadError) };
-  if (on.tone === 'on' && s.waiting)
-    return {
-      tone: 'on',
-      label: on.label,
-      detail:
-        on.detail + '  ·  ' + ascii(s.waiting.mode) + ' mode counts in ' + s.waiting.inS + ' s',
-    };
-  return on;
-}
-
-function stateNow(s) {
-  if (!s.showing && !s.trying && s.trip)
-    return {
-      tone: 'bad',
-      label: 'Turned off: the cluster restarted',
-      detail:
-        ascii(s.trip.theme) +
-        ' was on it. Keep the vehicle parked until the factory display returns.',
-    };
-  if (!s.showing && !s.trying)
-    return {
-      tone: 'off',
-      label: 'Off',
-      detail:
-        'Try 10 s previews your selection. Mode test previews the assigned theme while parked.',
-    };
-  if (s.factory && !s.trying)
-    return {
-      tone: 'off',
-      label: 'BMW original',
-      detail:
-        'BMW original is chosen for ' +
-        ascii(s.factory) +
-        ' mode: the factory cluster shows. Settings > Theme in ' +
-        ascii(s.factory) +
-        ' mode.',
-    };
-  if (!s.connected)
-    return {
-      tone: 'bad',
-      label: 'Renderer not connected',
-      detail:
-        'No connection to cluster-render. If this stays, install or update it in the MGU Store.',
-    };
-  if (s.quarantine)
-    return {
-      tone: 'bad',
-      label: 'Stopped by the renderer',
-      detail:
-        'The cluster restarted with this layout on it. It stays off until the car is switched off ' +
-        'and on again; pick another theme first.',
-    };
-  if (s.failed)
-    return {
-      tone: 'bad',
-      label: 'Layout failed',
-      detail: 'This theme could not be drawn. Pick another theme.',
-    };
-  if (!s.shown) {
-    if (s.hold)
-      return {
-        tone: 'wait',
-        label: 'Waiting for the car',
-        detail:
-          s.hold === 'drop'
-            ? 'The car is switched off: the layout goes up once it is on.'
-            : 'The car is switching on: the layout goes up once it is ready.',
-      };
-    if (s.live)
-      return {
-        tone: 'wait',
-        label: 'Starting',
-        detail: 'Car data is live: the layout goes up in a moment.',
-      };
-    return {
-      tone: 'wait',
-      label: 'Waiting for car data',
-      detail: s.demo
-        ? 'Demo data is on: it never goes to the cluster by itself.'
-        : 'No live signals from the car yet, so nothing is drawn.',
-    };
-  }
-  return {
-    tone: 'on',
-    label: s.demo ? 'On the cluster (demo data)' : 'On the cluster',
-    detail: ascii(s.theme) + '  ·  palette ' + ascii(s.palette),
-  };
+  if (s.stopAll) return {tone: 'off', label: 'BMW original', detail: 'Stop all is active.'};
+  if (s.quarantine || s.trip || s.failed || s.loadError)
+    return {tone: 'bad', label: 'Display unavailable',
+      detail: 'Check the factory display while parked. See Renderer for details.'};
+  if (!s.session)
+    return {tone: 'off', label: 'BMW original',
+      detail: 'Tap a theme in Park to apply it. Experimental · closed courses only.'};
+  if (!s.complete)
+    return {tone: 'wait', label: 'Loading · stay in Park',
+      detail: 'Wait for Live. Confirm visibility of factory warnings and gauges.'};
+  return {tone: 'on', label: 'Live · ' + ascii(s.theme),
+    detail: 'Closed courses only · Select BMW original to return to the factory display.'};
 }
 
 function toneColour(t, tone) {
@@ -443,21 +342,11 @@ function themeAt(x, y) {
   return inside(THEMES.prev) ? -1 : inside(THEMES.next) ? 1 : 0;
 }
 
-/** The Themes tab's "Try 10 s" button, under the next theme's sketch. */
-const TRY = { x: W - 40 - 300, y: 336, w: 300, h: 50 };
-
-/** Whether a point of the Themes tab is on its Try button. */
-function tryAt(x, y) {
-  return x >= TRY.x && x < TRY.x + TRY.w && y >= TRY.y && y < TRY.y + TRY.h;
+function centreAt(x, y) {
+  const r = THEMES.centre;
+  return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
 }
 
-/**
- * The Themes tab. `m`: { themes: [prev, current, next] as { theme, palette, pic } (prev and next
- * may be null; pic: the theme's picture, see drawPreview), layer (the kit's gauges.layer),
- * state (stateOf), layers, paletteName, note, count, at, dx (the sketches follow a finger this
- * far, page px), go(d) (the neighbour's sketch is a place to press: the theme before or after),
- * tryLabel, tryOk (the Try button can be pressed), tryNote, tryIt() }.
- */
 function themesPage(cv, t, m) {
   const drawLabel = labels(m.format);
   const cur = m.themes[1];
@@ -519,28 +408,8 @@ function themesPage(cv, t, m) {
     cv.circle(sx + subW + 26 + i * 28, cy + ch + 78, 9, kitColour(pal[tok], '#808080'));
   });
   drawLabel(cv, m.note || m.state.detail, W / 2, BOTTOM - 8, 16, t.dim, { align: 'center' });
-  if (m.tryLabel) {
-    const ok = !!m.tryOk;
-    cv.roundRect(
-      TRY.x,
-      TRY.y,
-      TRY.w,
-      TRY.h,
-      25,
-      ok ? withAlpha(ACCENT, 0.2) : withAlpha(t.bg, 0.6),
-    );
-    cv.strokeRoundRect(TRY.x, TRY.y, TRY.w, TRY.h, 25, 1.5, ok ? ACCENT : t.panelEdge);
-    drawLabel(cv, m.tryLabel, TRY.x + TRY.w / 2, TRY.y + 32, 20, ok ? t.text : t.dim, {
-      align: 'center',
-      font: 'bold',
-    });
-    if (m.tryNote)
-      drawLabel(cv, m.tryNote, TRY.x + TRY.w / 2, TRY.y + TRY.h + 24, 15, t.dim, {
-        align: 'center',
-      });
-    if (m.tryIt && cv.target && !dx)
-      cv.target(TRY.x, TRY.y, TRY.w, TRY.h, m.tryIt, 'theme-try', 25);
-  }
+  if (m.select && cv.target && !dx)
+    cv.target(cx, cy, cw, ch, m.select, 'theme-select', 5);
 }
 
 /** Where the Store tab draws: the theme on offer on the left, the phone's code on the right. */
@@ -628,7 +497,7 @@ function storePage(cv, t, m) {
 
 /**
  * The Data tab. `m`: { theme: { theme, palette }, state, mode, source, speed, rpm, redline, gear,
- * programme, fuelPct, fuelText, oil, coolant }.
+ * programme, fuelPct, fuelLitres, fuelText, oil, coolant }.
  */
 function dataPage(cv, t, m) {
   const drawLabel = labels(m.format);
@@ -658,10 +527,8 @@ function dataPage(cv, t, m) {
   // speed
   card(cv, t, 540, y0, 520, 250);
   head('SPEED', 564, y0 + 30);
-  // in the driver's units, as the layout shows it (m.mph: units.js unitGroups has 'speed')
-  const speed = m.mph && isNum(m.speed) ? m.speed * 0.621371192 : m.speed;
-  drawLabel(cv, fmt(speed), 564, y0 + 196, 150, t.text, { font: 'num' });
-  drawLabel(cv, m.mph ? 'mph' : 'km/h', 564, y0 + 232, 22, t.dim);
+  drawLabel(cv, fmt(m.speed), 564, y0 + 196, 150, t.text, { font: 'num' });
+  drawLabel(cv, 'km/h', 564, y0 + 232, 22, t.dim);
   // engine speed
   card(cv, t, 1080, y0, 480, 118);
   head('ENGINE', 1104, y0 + 30);
@@ -678,7 +545,7 @@ function dataPage(cv, t, m) {
   // fuel
   card(cv, t, 540, y0 + 264, 1020, 84);
   head('FUEL', 564, y0 + 294);
-  drawLabel(cv, isNum(m.fuelPct) ? fmt(m.fuelPct) + ' %' : '--', 564, y0 + 332, 32, t.text, {
+  drawLabel(cv, fmt(m.fuelLitres) + ' L', 564, y0 + 332, 32, t.text, {
     font: 'bold',
   });
   meter(
@@ -698,7 +565,7 @@ function dataPage(cv, t, m) {
   ].forEach((r) => {
     card(cv, t, r[2], y0 + 362, 502, BOTTOM - 12 - (y0 + 362));
     head(r[0], r[2] + 24, y0 + 392);
-    drawLabel(cv, isNum(r[1]) ? fmt(r[1]) + '°' : '--', r[2] + 24, y0 + 430, 32, t.text, {
+    drawLabel(cv, isNum(r[1]) ? fmt(r[1]) + '°C' : '--', r[2] + 24, y0 + 430, 32, t.text, {
       font: 'bold',
     });
     meter(
@@ -818,8 +685,7 @@ module.exports = {
   BOTTOM,
   THEMES,
   themeAt,
-  TRY,
-  tryAt,
+  centreAt,
   MODERN_TABS,
   TEXT_TABS_FROM,
   CLASSIC_PAGES,

@@ -1,30 +1,32 @@
-# M440i Clusters 1.6.1
+# M440i Clusters 1.7.0
 
-Sixteen selectable layouts for iDrive 7, bundled in one independent [idv7lol](https://github.com/ALMSTRA/idv7lol) edition. The app opens with **G22** selected. The app only requests a cluster overlay for a timed preview while parked.
+One app, 16 metric layouts for iDrive 7. Tap a layout in **Themes** to select it. The selection has no countdown or separate activation button. G22 appears first. **BMW original** releases the overlay and clears the startup selection.
 
-**Experimental software for parked testing.** The package has passed offline checks with simulated inputs. Compatibility, display timing, warning visibility and restoration on a real car remain unverified. Never depend on an experimental display for driving information.
+**Experimental. Use only while parked or on a supervised closed course.** This community app draws over the instrument display. A renderer or instrument failure can obscure a warning, blank the cluster or interrupt the head-up display. Offline tests cannot establish visibility, accuracy or recovery on a car. Keep the factory instruments for public roads. Read the [upstream safety notes](https://github.com/ALMSTRA/idv7lol/blob/main/SECURITY.md) before installation. Do all setup and checks while parked.
 
-## Install from MGU Store
+## Install or update
 
-Requires a compatible iDrive 7 system with MGU Store already installed and a working connection. Keep the car parked in P with the parking brake engaged. Turn off any other cluster overlay first and confirm you see the factory display.
+1. Park in P, apply the parking brake and confirm the factory instruments are visible. Turn off other cluster overlays. If updating from 1.6.0, disable that version’s saved overlay first.
+2. In **MGU Store → Sources**, refresh the existing source or add GitHub repository `vinugt30-dev/M440i-Clusters`, branch `main`.
+3. Select **M440i Clusters 1.7.0**. Check the required components, cluster-render 0.8.15 or newer with cut-out support and mgu-deploy 0.8.27 or newer. MGU Store builds the package on the head unit. Follow any restart prompt.
+4. Open **Themes**. Tap a picture, swipe to another layout or use **Theme** to advance. Each selection applies directly. Wait in Park until the status says **Live**. Check all readings and factory warnings. Change colours and shift lights in **Settings → Theme options** while parked.
+5. Select **BMW original** to restore the factory view. Verify it has returned before relying on it. If it stays dark, remain parked and follow [upstream recovery instructions](https://github.com/ALMSTRA/idv7lol/blob/main/docs/user/DEPLOYMENT.md). To remove the app, return to BMW original first and uninstall M440i Clusters through the Store.
 
-If upgrading from 1.6.0, turn off **Show on the cluster** in the old version first. Confirm the factory cluster is visible. Refresh the existing source in MGU Store and select the **1.6.1** update. The app ignores a previously saved Show preference.
+## Start with car
 
-For a new installation, follow these steps.
+**Settings → Start with car** controls the layout. The package requests launch from the platform. Whether iDrive starts the app and supplies the required signals depends on the head unit.
 
-1. Open **MGU Store → Sources → Add GitHub repository**.
-2. Enter `vinugt30-dev/M440i-Clusters` and select **main**.
-3. Select **M440i Clusters** and review the dependencies before installing. The app requires cluster-render 0.8.7 or later and mgu-deploy 0.8.27 or later. The Store builds the app on the head unit. Follow any restart prompt.
-4. Open **M440i Clusters → Themes → G22 → Try 10 s**. Leave Demo data off.
-5. Confirm the factory display returns after the trial. To end the trial early, use **Stop** or **End the trial**. If the display does not return, stop testing, keep the vehicle parked and restore the factory display before driving.
+- **Off** is the default, including upgrades. The factory display stays selected at startup. Choosing a theme applies it for the current app session.
+- **On** requests the last successfully activated theme at the next app startup. A saved drive-mode assignment may override it at startup. A manual selection takes precedence. Choosing BMW original cancels restoration until a theme is selected again.
 
-To remove this edition, end any trial, confirm the factory cluster is back, then uninstall **M440i Clusters** through the Store. This edition has its own app ID, `g22clusters`.
+The app waits up to a minute at startup for valid parked inputs, a connected renderer and clear Check Control data. A confirmed departure cancels that attempt. The initial layout must finish loading in Park. A selection stays active while the app runs with valid data, including in Drive and when the menu loses focus. It cannot switch themes in motion. Power loss, platform shutdown or an interrupted connection can end the session.
 
-## Preview controls
+## Display and data
 
-**Try 10 s** previews the selected theme. **Mode test** previews the current drive mode’s assigned theme. Both time out ten seconds after you press the button, including loading time. There is no continuous display switch. Leaving the app, a renderer disconnect or loss of valid parking data ends the preview. Returning to Park never starts a preview by itself.
-
-The app requires an available speed and selector feed, zero speed reported within two seconds, an explicit P report within one minute, and no conflicting selector reading. The parking brake alone cannot enable a preview. A car that sends selector data only when it changes may stop qualifying. If the app cannot confirm Park, keep the factory display active. Do not change gear to force a preview.
+- Speed is in km/h, range and distances in km, fuel volume in L and temperature in °C. Metric units override previous app preferences. The app leaves BMW’s own unit settings untouched.
+- Ten layouts have numeric fuel readings. The other six keep their gauges or range display. The **Data** tab includes litres and range on every theme. Missing volume appears as dashes. Fuel bars show the fraction remaining. Picker thumbnails contain sample values.
+- Selection requires confirmed Park within 60 seconds, zero speed, fresh engine speed, three clear Check Control slots and live signal providers. If the car cannot report those fields the display may remain unavailable. Do not shift gear to force activation.
+- A warning, missing or stale critical input, invalid selector, renderer failure or system emergency stop requests release of the overlay. The app requests a warning cut-out before releasing its layers when it receives a warning. It preserves the factory bottom strip. These measures cannot guarantee visibility on real hardware. A dropped session requires a new parked selection. Never troubleshoot while moving.
 
 ## Layouts
 
@@ -39,7 +41,7 @@ The app requires an available speed and selector feed, zero speed reported withi
 | 07 | M Lite | 15 | Alpina |
 | 08 | Corsa | 16 | Stealth |
 
-Each layout includes colour and shift-light choices. G22 also offers car, wheel and brake caliper settings. Mode test follows the selected layout until you assign a different theme in Settings. The online theme store, drive recording and simulated data are off by default.
+Each layout includes colour and shift-light choices. G22 also offers car, wheel and brake caliper settings. The online theme store, drive recording and simulated data are off by default.
 
 G22 retains its normal tail lights. The brake animation is removed because the app has no brake-pedal feed. Corsa displays engine power in kW. Carbon shows power and torque. These readings depend on live engine speed and torque data. Unavailable readings may appear blank or as dashes. Atlas and RS Dynamic need a separate map feed for navigation imagery.
 
@@ -53,7 +55,7 @@ node verify.cjs
 node test-preview.cjs
 ```
 
-The check opens the staged app with its platform entry point stubbed, reads the menu data, unpacks each panel, checks font and image data and loads all thumbnails. The preview tests exercise the UI, selector and speed events, timeouts, and cancellation using a simulated clock and an in-memory renderer. Preview output cannot be installed directly. The BMW SDK is excluded from this repository.
+The check opens the staged app with its platform entry point stubbed, reads the menu data, unpacks each panel, checks font and image data and loads all thumbnails. The session tests exercise selection, headless and foreground starts, driving with the app hidden, warnings, stale readings and renderer failures using a simulated clock and an in-memory renderer. Preview output cannot be installed directly. The BMW SDK is excluded from this repository.
 
 ## Source and credits
 

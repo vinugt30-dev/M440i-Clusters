@@ -233,6 +233,8 @@ class ClusterEngine {
     this.theme = opts.theme;
     this.fonts = opts.fonts || {};
     this.paletteId = opts.paletteId || (() => this.theme.paletteSelection.default);
+    this.onTickError = opts.onTickError;
+    this.beforeSwap = opts.beforeSwap;
     this.enabled = opts.enabled || (() => true);
     this.live = opts.live || (() => true);
     this.signals = opts.signals;
@@ -352,6 +354,7 @@ class ClusterEngine {
       try {
         this.tick();
       } catch (e) {
+        if (this.onTickError) this.onTickError();
         this.log.warn('tick: ' + ((e && e.stack) || e));
       }
     }, RATE_MS);
@@ -380,6 +383,7 @@ class ClusterEngine {
    * a rule, stays until the new one is up, when the new layout leaves room for it.
    */
   _swap(theme, fonts) {
+    if (this.beforeSwap) this.beforeSwap();
     const was = this.shown;
     const room = theme.pieces.length + (theme.images || []).length < LAYERS_PER_CLIENT;
     const hold = was && room ? this._bottomLayer() : null;
@@ -530,7 +534,7 @@ class ClusterEngine {
   /* ----- build / teardown ----- */
 
   setShown(want) {
-    // Recheck on swaps as well as ticks. A swap must never revive a stopped preview.
+    // Recheck on swaps as well as ticks. A swap must never revive a released layout.
     if (want && !this.enabled()) want = false;
     if (want === this.shown) return;
     if (!want) {
@@ -561,6 +565,8 @@ class ClusterEngine {
   /** Create a renderer object and remember it, so a build that fails halfway can drop it. */
   _make(kind, opts) {
     const ref = this.cr[kind](opts);
+    if (!ref && (kind === 'effect' || kind === 'asset' || kind === 'image'))
+      throw new Error('Renderer failed to allocate ' + kind);
     if (ref && this._made) this._made.push(ref);
     return ref;
   }
