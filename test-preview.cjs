@@ -114,6 +114,8 @@ function off() {
 }
 // Even if another sample refreshes all the stored values, each raw feed must
 // remain current on its own. Drive mode changes must not swap active layers.
+let delayImages=false, observedStalls=0;
+const uploadStarts=new WeakMap();
 function liveTicks(n, kmh=0, omit=null, mode=kmh?'COMFORT':'SPORT') {
   while (n--) {
     now += 250;
@@ -127,7 +129,15 @@ function liveTicks(n, kmh=0, omit=null, mode=kmh?'COMFORT':'SPORT') {
     store.set('transmission.gear',kmh?'1':'P',now);
     store.set('drive.mode',mode,now);
     pause(); engine.tick();
-    if (engine.shown) renderer.emit('target','panel','shown');
+    if (engine.shown) {
+      renderer.emit('target','panel','shown');
+      for (const i of engine.images) if (i.ref && i.visible) {
+        if (!uploadStarts.has(i)) uploadStarts.set(i,now);
+        const slow=delayImages && !i.img.visibleWhen && now-uploadStarts.get(i)<1250;
+        if (slow) observedStalls++;
+        renderer.emit('layer',i.ref,slow?'stalled':'shown');
+      }
+    }
   }
 }
 async function select() {
@@ -217,7 +227,11 @@ async function geometryTests() {
     const seen=new Set();
     for (let i=0;i<16;i++) {
       liveTicks(2); cc(0,65535);
+      delayImages=true;
+      const before=observedStalls;
       await clicks.BTN_THEME(); liveTicks(48,0,KOMBI); active();
+      assert(observedStalls>before,engine.theme.name+' did not exercise delayed upload');
+      delayImages=false;
       const name=engine.theme.name;
       seen.add(name);
       const supportsMap = ['Atlas','RS Dynamic'].includes(name);

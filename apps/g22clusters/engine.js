@@ -728,7 +728,10 @@ class ClusterEngine {
       return { piece, ref: 0, anims: [], visible: true };
     });
     // image layers: baked by the compiler at exactly their layer size
-    this.images = (theme.images || []).map((img) => {
+    // Colour selection rebuilds the layout. Skip the unused, transparent
+    // sprite atlas instead of uploading two instrument faces on every start.
+    this.images = (theme.images || []).filter(img =>
+      !(img.sprite && img.opacity === 0 && !img.visibleWhen)).map((img) => {
       const st = { img, ref: 0, visible: true };
       let pixels = null;
       try {
@@ -739,8 +742,7 @@ class ClusterEngine {
       // An animation's atlas comes as etc2rgba blocks (a byte a pixel), a picture as RGBA8.
       const bytes = img.iw * img.ih * (img.format === 'etc2rgba' ? 1 : 4);
       if (!pixels || pixels.length !== bytes) {
-        this.log.warn('image ' + img.key + ': no usable pixels');
-        return st;
+        throw new Error('Missing image data: ' + img.key);
       }
       const shownH = cutAt(img.y, img.h, img.rotation);
       if (shownH !== null) this.cut++;
@@ -777,7 +779,7 @@ class ClusterEngine {
       }
       st.ref = this._make('image', opts);
       if (st.ref) {
-        this.cr.pixels(st.ref, null, pixels);
+        if (this.cr.pixels(st.ref, null, pixels) === false) throw new Error('Image rejected: ' + img.key);
         this.messages++;
       } else {
         this.log.warn('image layer refused: ' + img.key);
@@ -1121,9 +1123,7 @@ class ClusterEngine {
     // false: the client could not take them (a size or format it doesn't know); the layer would
     // wait for pixels that never come, with no error event, so say so.
     if (this.cr.pixels(st.asset, null, pixels) === false)
-      this.log.warn(
-        'animation ' + img.key + ': the renderer client did not take its ' + format + ' atlas',
-      );
+      throw new Error('Sprite atlas rejected: ' + img.key);
     this.cr.bind(st.ref, 'u_atlas', st.asset);
     const sp = img.sprite;
     this.cr.uniform(st.ref, 'u_size', [img.w, img.h]);

@@ -268,6 +268,7 @@ async function runClusters(ctx) {
     function permitted() {
       if (!session.active()) return false;
       const now = Date.now();
+      if (uploadExpired(now)) return false;
       const wasReady = session.ready;
       const reason = liveIssue(now) || (!cutOpen && 'BMW message window unavailable.') ||
         (session.key !== current.key && 'Layout changed.') ||
@@ -310,8 +311,19 @@ async function runClusters(ctx) {
         // Best effort only. Do not change renderer state.
       }
     }
+    function uploadExpired(now) {
+      const ref = session.expiredUpload(now);
+      if (ref === null) return false;
+      captureFault('stalled', ref, 'No image shown within 5 seconds.');
+      rendererFault('Image timeout. See Renderer.');
+      return true;
+    }
     client.on('layer', (ref, state, reason) => {
-      if (state === 'error' || state === 'stalled') captureFault(state, ref, reason);
+      if (state === 'error') return captureFault(state, ref, reason);
+      const now = Date.now();
+      if (uploadExpired(now)) return;
+      if (session.imageEvent(engine, ref, state, state === 'stalled' && parkCheck.ready(now), now)) return;
+      if (state === 'stalled') captureFault(state, ref, reason);
     });
     client.on('refused', (op, ref, reason) => captureFault('refused ' + op, ref, reason));
     engine = new ClusterEngine({
@@ -364,6 +376,10 @@ async function runClusters(ctx) {
     });
     client.on('refused', () => rendererFault('Request refused. See Renderer.'));
     client.on('layer', (ref, state) => {
+      if (state === 'stalled' && session.uploads.has(ref)) {
+        permitted(); // Recheck Park, fresh signals, warning window and renderer.
+        return;
+      }
       if (state === 'error' || state === 'stalled') rendererFault('Layer failed. See Renderer.');
     });
     // cluster-render 0.9.0: an app whose layers keep making the cluster restart is kept off it until

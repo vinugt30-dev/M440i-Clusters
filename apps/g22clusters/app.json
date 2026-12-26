@@ -2,7 +2,7 @@
   "id": "g22clusters",
   "title": "M440i Clusters",
   "description": "16 metric layouts. BMW message window, Sport data and shift lights. Select in Park. Experimental, closed courses only.",
-  "version": "1.8.1",
+  "version": "1.8.2",
   "maxDiskUsage": 52428800,
   "mguInternet": true,
   "vendor": "custom",

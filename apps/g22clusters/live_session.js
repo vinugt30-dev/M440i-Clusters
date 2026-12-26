@@ -21,6 +21,8 @@ class LiveSession {
     this.ready = false;
     this.seenPanel = false;
     this.started = null;
+    this.uploads = new Map();
+    this.shownImages = new Set();
   }
   active() { return this.key !== null; }
   start(key, now) {
@@ -82,9 +84,38 @@ class LiveSession {
       return this.fail('Renderer released the panel.');
     if (state === 'shown' && shown) this.seenPanel = true;
   }
+  // An image or a texture-backed layer can be announced before the renderer receives its pixels.
+  // Only a first upload in Park may wait. Never extend a deadline on repeats.
+  imageEvent(engine, ref, state, parked, now) {
+    if (!this.active() || this.ready || !ref) return false;
+    if (state === 'shown') {
+      this.shownImages.add(ref);
+      this.uploads.delete(ref);
+      return false;
+    }
+    if (state !== 'stalled' || !parked || this.shownImages.has(ref)) return false;
+    const image = engine.images.find(i => i.ref === ref);
+    const piece = engine.pieces.find(p => p.ref === ref);
+    const uploading = image && image.visible && !image.img.visibleWhen &&
+      (!image.img.sprite || image.asset);
+    const bound = piece && piece.visible && !piece.text && !piece.piece.visibleWhen &&
+      !piece.piece.alert && (piece.texAsset || piece.piece.usesFont);
+    if (!uploading && !bound) return false;
+    if (!this.uploads.has(ref)) this.uploads.set(ref, now);
+    return true;
+  }
+  expiredUpload(now) {
+    for (const [ref, start] of this.uploads) {
+      if (now < start || now - start >= 5000) return ref;
+    }
+    return null;
+  }
   checkPanel(engine, parked, now) {
     if (engine.failed === engine.theme) return 'Layout failed.';
-    const complete = this.seenPanel && engine.shown && !engine.waiting.length &&
+    // A panel acknowledgement alone may precede the first layer event.
+    const imagesReady = this.ready || engine.images.every(i =>
+      !i.ref || i.img.visibleWhen || this.shownImages.has(i.ref));
+    const complete = imagesReady && !this.uploads.size && this.seenPanel && engine.shown && !engine.waiting.length &&
       engine.targetState.indexOf('shown') === 0;
     if (!this.ready) {
       if (!parked || now < this.started || now - this.started >= 30000)
