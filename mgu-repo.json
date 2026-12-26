@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "components": [
+    {
+      "id": "g22clusters",
+      "kind": "app",
+      "path": "apps/g22clusters",
+      "title": "M440i Clusters",
+      "description": "Sixteen built-in display themes inspired by the G22. Independent idv7lol edition for iDrive 7.",
+      "mguHmi": [
+        "ID7"
+      ],
+      "requires": {
+        "cluster-render": "0.8.7",
+        "mgu-deploy": "0.8.27"
+      },
+      "build": {
+        "python": "kit/tools/build.py",
+        "args": [
+          "g22clusters"
+        ],
+        "sdk": "oap-sdk",
+        "shared": [
+          "kit",
+          "oap-sdk"
+        ],
+        "output": "dist/g22clusters@{version}.tgz",
+        "network": []
+      }
+    }
+  ]
+}
