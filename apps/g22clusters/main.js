@@ -11,17 +11,15 @@
  * the kit builds from app.json. With "Online store" on, its Store tab offers
  * the themes of idv7lol.com (store.js), while the car is parked.
  *
- * Safety: off by default. The layout exists only while "Show on the
- * cluster" is on AND car data is live; it is dropped (and the factory
- * cluster returns) when either stops, when the app stops or when the
- * render service dies. The factory telltales and pop-ups stay on top:
- * the panel target sits below them. Nothing is written to the vehicle.
+ * 1.6.1: an explicit parked preview is the only way to request the overlay.
+ * The saved Show setting from older versions never authorizes a preview.
  */
 const fs = require('fs');
 const path = require('path');
 const mgu = require('./kit/mgu');
 const { ClusterRender } = require('./cluster_render_client');
 const { ClusterEngine, STRIP_Y, SETTLE_MS, STAGE_MS } = require('./engine');
+const { ParkCheck } = require('./park_check');
 const { DisplayGuard } = require('./display_guard');
 const { startVehicle } = require('./vehicle');
 const tz = require('./tz');
@@ -86,12 +84,30 @@ mgu.run({
       'M440i Clusters ' + version + ' starting; themes: ' + index.themes.map((t) => t.id).join(', '),
     );
 
-    const showing = () => settings.get('show') === 'on';
-    // Stop all (the kit's settings, in any app): the cluster goes back to the car until it ends
+    // Clear preferences from 1.6.0. Never resume a previous trial.
+    if (settings.get('show') === 'on') settings.set('show', 'off');
+    const preview = new driveThemes.Preview();
+    let modeTrial = false;
+    let tryNote = '';
+    let engine;
+    const showing = () => preview.active(Date.now()) !== null;
+    const endTrial = (reason) => {
+      if (preview.key === null && !(engine && engine.shown)) return;
+      preview.stop();
+      modeTrial = false;
+      tryNote = reason || '';
+      if (engine) {
+        engine.wantSince = null;
+        engine.setShown(false);
+      }
+    };
+    const parkCheck = new ParkCheck(endTrial);
+    // Stop all cancels the preview without restarting it afterwards.
     let stopAll = false;
     if (ctx.onPanic)
       ctx.onPanic((on) => {
         stopAll = !!on;
+        if (stopAll) endTrial('Preview cancelled.');
       });
     // the Time zone setting (daylight saving included, tz.js); 'offset' uses the fixed Clock offset
     const utcOffset = () =>
@@ -103,6 +119,7 @@ mgu.run({
     // BMW's Check Control pop-ups: their area is kept free while one shows (check_control.js)
     const ccWindow = new checkControl.CheckControlWindow();
     const vehicle = startVehicle(ctx, {
+      parkCheck,
       redline: 7000,
       onCheckControl: (v) => ccWindow.feed(v, Date.now()),
       wanted: () => (showing() && current ? current.theme.signals : []),
@@ -136,18 +153,16 @@ mgu.run({
     // A theme per drive mode and "Try 10 s" (drive_themes.js): followChoice() below loads what
     // they say into `current`; with BMW original for the mode the layout stays off.
     const modeFilter = new driveThemes.ModeFilter();
-    const preview = new driveThemes.Preview();
     let choice = { key: current.key, mode: null, factory: false, from: 'theme' };
     let loadError = ''; // why the theme wanted could not be loaded, for the page
     let failedKey = null; // that theme: not tried again until a setting changes
-    let tryNote = ''; // why "Try 10 s" did nothing, or ended early
     let usbNote = '';
     // '' or why a theme from a stick could not be saved here (Status page)
     let storage = library.storage();
     if (storage) log.warn('usb: ' + storage);
     // M440i built-in themes. Use the filtered choice and keep the saved options untouched.
     const modeLook = () => driveThemes.modePreset(
-      choice, current, preview.active(Date.now()), settings.get('palette'));
+      choice, current, modeTrial ? null : preview.active(Date.now()), settings.get('palette'));
     let shownColour = null;
     const currentChoices = () => {
       const values = themeOptions.choicesFor(settings, current.key, current.theme);
@@ -199,13 +214,13 @@ mgu.run({
     };
 
     let cutOpen = false; // the Check Control cut-out is open (followCheckControl)
-    // The cluster restarted with the layout on it: Show goes off and stays off (display_guard.js)
+    // A previously tripped guard needs an explicit parked retry.
     const guard = new DisplayGuard(settings);
     const turnedOff = (why) => {
-      preview.stop();
+      endTrial('Preview stopped by the renderer.');
       log.warn(
         why +
-          ': Show on the cluster is off now, and stays off until it is pressed. Theme ' +
+          ': preview stopped. Theme ' +
           current.key +
           ', Check Control window ' +
           (cutOpen ? 'open' : 'closed'),
@@ -213,16 +228,29 @@ mgu.run({
     };
 
     const client = new ClusterRender(APP_ID);
-    const engine = new ClusterEngine({
+    function readyToTry() {
+      return !stopAll && ui.isVisible('MAIN') && ui.hasFocus('MAIN') &&
+        client.ready && !client.quarantine && settings.get('demo') === 'off' &&
+        !vehicle.car.data().demo && vehicle.live() && !vehicle.hold() &&
+        parkCheck.ready(Date.now());
+    }
+    function permitted() {
+      if (!showing()) return false;
+      if (!readyToTry() || preview.key !== current.key || loadError) {
+        endTrial('Preview stopped. Check live Park and speed data.');
+        return false;
+      }
+      return true;
+    }
+    engine = new ClusterEngine({
       client,
       log,
       target: 'panel',
       theme: themeShown(),
       fonts: current.fonts,
       paletteId,
-      // on with Show unless BMW original is chosen for the drive mode; a theme on trial always
-      enabled: () =>
-        !stopAll && (preview.active(Date.now()) !== null || (showing() && !choice.factory)),
+      // No renderer grace period can override an expired or cancelled trial.
+      enabled: permitted,
       live: vehicle.live,
       signals: vehicle.store,
       loadImage: (img) => current.pixels ? current.pixels[img.file] : fs.readFileSync(path.join(current.imageDir, img.file)),
@@ -248,7 +276,13 @@ mgu.run({
     client.on('ready', () =>
       log.info('cluster-render connected: ' + client.backend + ' ' + client.targets),
     );
-    client.on('disconnected', () => log.warn('cluster-render disconnected'));
+    client.on('disconnected', () => {
+      endTrial('Renderer disconnected.');
+      log.warn('cluster-render disconnected');
+    });
+    client.on('target', (target, state) => {
+      if (target === 'panel' && state === 'unavailable') endTrial('Cluster unavailable.');
+    });
     // cluster-render 0.9.0: an app whose layers keep making the cluster restart is kept off it until
     // the next ignition cycle; '' = the connection that said so is gone.
     client.on('quarantine', (reason) => {
@@ -329,6 +363,10 @@ mgu.run({
       const mode = modeFilter.update(m && m.valid ? m.value : null, now);
       choice = driveThemes.choose(settings, mode, pickedKey(), knownKey);
       const trying = preview.active(now);
+      if (trying === null) {
+        modeTrial = false;
+        if (engine.shown) engine.setShown(false);
+      }
       const want = trying !== null ? trying : choice.key;
       if (want === null || want === current.key) {
         if (want === current.key) {
@@ -358,23 +396,33 @@ mgu.run({
         failedKey = want;
         loadError =
           want + ' could not be loaded (' + e.message + '); ' + current.theme.name + ' shows.';
+        endTrial('Theme could not be loaded.');
         log.warn('theme load failed: ' + want + ': ' + e);
       }
     }
-    /** "Try 10 s": the Themes tab's theme on the cluster for 10 s, only while parked. */
-    function tryTheme() {
-      const now = Date.now();
-      if (preview.active(now) !== null) {
-        preview.stop();
-        tryNote = '';
-      } else if (!driveThemes.parkedOf(vehicle.store)) {
-        tryNote = 'Try works only while parked: in P or with the parking brake on.';
+    // The picker tries exactly the selected theme. Mode test tries the current
+    // drive mode's assignment. Either action cancels an existing preview.
+    function tryTheme(useMode) {
+      // A tap on a still-visible Stop label must not restart an expired trial.
+      if (showing() || testLabel === 'Stop') {
+        endTrial();
+      } else if (!readyToTry()) {
+        tryNote = 'Preview needs live P, zero speed, demo off and a connected renderer.';
       } else {
-        preview.start(pickedKey(), now);
+        followChoice();
+        const key = useMode === true ? choice.key : pickedKey();
+        if (key === null) {
+          tryNote = 'This mode uses the factory cluster.';
+          return show();
+        }
+        guard.clear();
+        modeTrial = useMode === true;
         tryNote = '';
-        log.info('trying ' + pickedKey() + ' for 10 s');
+        preview.start(key, Date.now());
+        log.info('parked preview ' + key + ' for up to 10 s');
       }
       followChoice();
+      if (showing()) permitted();
       return show();
     }
     // The cut-out over the Check Control pop-ups' area (cluster-render 0.8.15 or newer).
@@ -391,16 +439,8 @@ mgu.run({
     };
     followChoice();
     setInterval(() => {
-      // a car that stops being parked ends a trial at once
-      if (preview.active(Date.now()) !== null && !driveThemes.parkedOf(vehicle.store)) {
-        preview.stop();
-        tryNote = 'The trial ended: the car is no longer parked.';
-      }
-      // Show turned on again after that, on the page or in Settings: only parked
-      if (showing() && guard.trip()) {
-        if (driveThemes.parkedOf(vehicle.store)) guard.clear();
-        else settings.set('show', 'off');
-      }
+      // Also check when the renderer is idle. A lost signal never auto-resumes.
+      if (showing()) permitted();
       followChoice();
       followCheckControl();
     }, 250);
@@ -535,7 +575,7 @@ mgu.run({
       dataDir,
       library,
       log,
-      appVersion: version,
+      appVersion: builtIn.parserVersion,
       shaders: SHADERS,
       fonts: index.fonts.length ? index.fonts : ['sans'],
       keys: STORE_KEYS,
@@ -628,7 +668,13 @@ mgu.run({
     };
     // The bar's Theme and Palette buttons are Next and Install while the store shows.
     let barShown = '';
+    let testLabel = '';
     const syncBar = () => {
+      const label = showing() ? 'Stop' : 'Mode test';
+      if (label !== testLabel) {
+        ui.text('BTN_MODE_TEST', translate(label));
+        testLabel = label;
+      }
       const want = onStore() ? (storeArmed ? 'armed' : 'store') : 'main';
       if (want === barShown) return;
       barShown = want;
@@ -717,7 +763,7 @@ mgu.run({
         const trying = preview.active(Date.now()) !== null;
         const elsewhere =
           !trying && picked !== current.key && !choice.factory && choice.from === 'mode'
-            ? 'On the cluster in ' +
+            ? 'Mode test in ' +
               driveThemes.modeName(choice.mode) +
               ' mode: ' +
               current.theme.name +
@@ -738,9 +784,16 @@ mgu.run({
           dx: dragX,
           go: stepTheme,
           tryLabel: trying ? 'End the trial (' + preview.left(Date.now()) + ' s)' : 'Try 10 s',
-          tryOk: trying || driveThemes.parkedOf(signals),
-          tryNote: trying || driveThemes.parkedOf(signals) ? '' : 'Only while parked',
-          tryIt: tryTheme,
+          tryOk: trying || readyToTry(),
+          tryNote: trying || readyToTry() ? '' : 'Park and live data required',
+          tryIt: () => {
+            if (trying) {
+              endTrial();
+              followChoice();
+              return show();
+            }
+            return tryTheme(false);
+          },
         });
       } else if (modern && tab === STORE_TAB) {
         page.storePage(cv, t, storeModel());
@@ -857,7 +910,7 @@ mgu.run({
         if (!modern)
           drawLabel(
             cv,
-            'Show: ' +
+            'Preview: ' +
               (showing() ? 'ON' : 'off') +
               '   ·   Theme: ' +
               current.theme.name +
@@ -895,7 +948,7 @@ mgu.run({
         groups().join(','),
         tryNote,
         settings.get(THEME),
-        driveThemes.parkedOf(signals),
+        readyToTry(),
       ];
       const n = (id, step) => {
         const v = signals.number(id);
@@ -952,10 +1005,7 @@ mgu.run({
     // A button's own frame at once; a failure there is logged, never thrown at the kit.
     const show = () => render(true).catch((e) => log.warn('page: ' + ((e && e.stack) || e)));
 
-    ui.onClick('BTN_SHOW', () => {
-      settings.set('show', showing() ? 'off' : 'on');
-      return show();
-    });
+    ui.onClick('BTN_MODE_TEST', () => tryTheme(true));
     /** The theme d places on (1: the next, -1: the one before), round the list. */
     function stepTheme(d) {
       const ids = themeKeys();
@@ -1023,10 +1073,12 @@ mgu.run({
     if (ctx.onLayout) ctx.onLayout(redraw);
     ui.onVisible((name, on) => {
       if (name === 'MAIN' && on) redraw();
+      if (name === 'MAIN' && !on) endTrial('Preview stopped.');
     });
     if (ui.onFocus)
       ui.onFocus((name, on) => {
         if (name === 'MAIN' && on) redraw();
+        if (name === 'MAIN' && !on) endTrial('Preview stopped.');
       });
 
     ctx.loop('MAIN', 2, () => render(false));
@@ -1037,7 +1089,7 @@ mgu.run({
     const usb = new UsbWatcher({
       library,
       log,
-      appVersion: version,
+      appVersion: builtIn.parserVersion,
       shaders: SHADERS,
       fonts: index.fonts.length ? index.fonts : ['sans'],
       onChange: (results) => {

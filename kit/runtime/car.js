@@ -140,7 +140,7 @@ class GearGuess {
 }
 
 class Car {
-    constructor(ctx, groups, extra) {
+    constructor(ctx, groups, extra, parkCheck) {
         this.ctx = ctx; this.log = ctx.log;
         const over = (ctx.spec.config && ctx.spec.config.scaling) || {};
         this.S = Object.assign({}, SCALE, over);
@@ -166,20 +166,25 @@ class Car {
         const add = (iface, field, fn) => { (watches[iface] = watches[iface] || {})[field] = fn; };
         if (groups.includes('rpm')) add('de.bmw.infotainment.vehicle.CDS', 'statusEngineSpeed2', (v) => put('rpm', engineRpm(sc('rpm', v.actualValueRPMEngineCrankshaft)), true));
         if (groups.includes('temps')) add('de.bmw.infotainment.vehicle.CDS', 'statusEngineTemperature', (v) => { put('coolant', sc('temp', v.temperatureEngineDrive)); put('oil', sc('temp', v.temperatureEngineOilDrive)); });
-        if (groups.includes('speed')) add('de.bmw.infotainment.vehicle.Vehicle2', 'statusCarSpeed2', (v) => put('speed', sc('speed', v.speedVehicleCentreOfGravity), true));
+        if (groups.includes('speed')) add('de.bmw.infotainment.vehicle.Vehicle2', 'statusCarSpeed2', (v) => {
+            if (parkCheck) parkCheck.speed(v ? v.speedVehicleCentreOfGravity : null, Date.now());
+            if (v) put('speed', sc('speed', v.speedVehicleCentreOfGravity), true);
+        });
         if (groups.includes('accel')) {
             add('de.bmw.infotainment.vehicle.CDS2', 'statusLongitudinalAccelerationMassCenter', (v) => { const a = sc('accel', v.longitudinalAccelerationCentreOfGravity); put('gLong', a === null ? null : a / 9.80665, true); });
             add('de.bmw.infotainment.vehicle.CDS2', 'statusLateralAccelerationMassCenter', (v) => { const a = sc('accel', v.lateralAccelerationCentreOfGravity); put('gLat', a === null ? null : a / 9.80665); });
         }
         if (groups.includes('gear')) {
             add('de.bmw.infrastructure.VehicleInformation', 'statusGearboxDrive', (v) => {
-                const g = gearOf(v.statusActualGearDrive), s = stageOf(v.statusActualStageDrive);
+                const g = gearOf(v && v.statusActualGearDrive), s = stageOf(v && v.statusActualStageDrive);
+                if (parkCheck) parkCheck.gear('stage', s === 'P' && (g === 0 || (v && v.statusActualGearDrive === undefined)), Date.now());
                 if (s !== undefined) put('stage', s);
                 if (g !== undefined) { put('gear', g); this.selOwns = false; }
             });
             const selSeen = [];
             add('de.bmw.infrastructure.VehicleInformation', 'DataPowerTrain2', (v) => {
                 const raw = v && v.statusGearSelectionDrive, sel = selectionOf(raw);
+                if (parkCheck) parkCheck.gear('selection', !!sel && sel.stage === 'P', Date.now());
                 if (selSeen.length < 12 && selSeen.indexOf(String(raw)) < 0) { selSeen.push(String(raw)); this.log.info('gear selection: ' + JSON.stringify(raw)); }
                 if (!sel) {
                     // no value ("INITIALISIERUNG"): a manual sends "R" with reverse in and this otherwise, so the
@@ -243,7 +248,10 @@ class Car {
         this.subs = [];
         this.t0 = Date.now();
         this._rates();
-        Object.keys(watches).forEach((iface) => ctx.signals.watch(iface, '1', watches[iface], this.log)
+        // M440i 1.6.1 uses the original live inputs, never guesses, for preview eligibility.
+        Object.keys(watches).forEach((iface) => (parkCheck
+            ? parkCheck.watch(ctx.signals, iface, watches[iface], this.log)
+            : ctx.signals.watch(iface, '1', watches[iface], this.log))
             .then((s) => { this.subs.push(s); this.log.info('signal ' + iface.split('.').pop() + (s.error ? ' error: ' + s.error : ' subscribed')); }));
 
         // demo feed (20 Hz), only while the demo is on; with the car's data it looks once a second whether the demo is

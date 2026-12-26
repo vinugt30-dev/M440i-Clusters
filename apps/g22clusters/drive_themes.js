@@ -12,9 +12,8 @@
  * change: a layout change rebuilds the cluster's layers, so a driver flicking through the modes
  * sees one change, not one for each mode passed.
  *
- * "Try 10 s" puts the theme the picker shows on the cluster for PREVIEW_MS, whatever Show and
- * the drive mode say, then everything is as before. Only while the car is parked (parkedOf), and
- * it ends at once if the car stops being parked.
+ * Both the selected theme and the assigned mode can be tried while parked.
+ * All display eligibility checks are in main.js and park_check.js.
  *
  * Node 8: CommonJS, ES2017, builtins only.
  */
@@ -32,8 +31,6 @@ const MODES = [
 const HOLD_MS = 6000;
 const GAP_MS = 20000;
 const PREVIEW_MS = 10000;
-/** Faster than this (km/h) is never parked (the kit's parked.js MAX_KMH). */
-const PARKED_KMH = 3;
 /** What a mode setting holds for "the Theme setting's theme" and for the factory cluster. */
 const SAME = 'theme';
 const FACTORY = 'factory';
@@ -115,19 +112,6 @@ function choose(settings, mode, themeKey, known) {
   return { key: themeKey, mode, factory: false, from: 'theme' };
 }
 
-/**
- * Whether the car is parked: never above PARKED_KMH, and in P or with the parking brake on
- * (transmission.gear, chassis.handbrake). Without those signals it is not parked.
- */
-function parkedOf(store) {
-  const v = store.number('vehicle.speed');
-  if (isNum(v) && v > PARKED_KMH) return false;
-  const gear = store.get('transmission.gear');
-  if (gear && gear.valid && gear.value === 'P') return true;
-  const brake = store.get('chassis.handbrake');
-  return !!(brake && brake.valid && brake.value === true);
-}
-
 /** "Try 10 s": one theme on the cluster for PREVIEW_MS. */
 class Preview {
   constructor(ms) {
@@ -164,7 +148,6 @@ module.exports = {
   settingOf,
   ModeFilter,
   choose,
-  parkedOf,
   Preview,
 };
 

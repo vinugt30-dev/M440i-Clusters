@@ -530,6 +530,8 @@ class ClusterEngine {
   /* ----- build / teardown ----- */
 
   setShown(want) {
+    // Recheck on swaps as well as ticks. A swap must never revive a stopped preview.
+    if (want && !this.enabled()) want = false;
     if (want === this.shown) return;
     if (!want) {
       this._teardown();

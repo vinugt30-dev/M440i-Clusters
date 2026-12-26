@@ -282,14 +282,14 @@ function stateOf(s) {
     return {
       tone: 'off',
       label: 'Stopped by Stop all',
-      detail: 'Stop all is on in the settings: the factory cluster shows until it ends.',
+      detail: 'Stop all is on. Turn it off to request a new parked preview.',
     };
   const on = stateNow(s);
   if (s.trying && on.tone === 'on')
     return {
       tone: 'on',
       label: 'Trying ' + ascii(s.trying) + ' (' + s.tryLeft + ' s)',
-      detail: 'Then the cluster goes back to how it was. Press Try 10 s again to end it now.',
+      detail: 'Press Stop to finish early. Confirm the factory display returns.',
     };
   if (s.trying)
     return {
@@ -316,14 +316,14 @@ function stateNow(s) {
       label: 'Turned off: the cluster restarted',
       detail:
         ascii(s.trip.theme) +
-        ' was on it. Still dark? Park, lock the car a few minutes. Show works parked.',
+        ' was on it. Keep the vehicle parked until the factory display returns.',
     };
   if (!s.showing && !s.trying)
     return {
       tone: 'off',
       label: 'Off',
       detail:
-        'Show on the cluster is off: the factory cluster shows. Press Show to put the layout up.',
+        'Try 10 s previews your selection. Mode test previews the assigned theme while parked.',
     };
   if (s.factory && !s.trying)
     return {
@@ -510,7 +510,7 @@ function themesPage(cv, t, m) {
     font: 'bold',
   });
   const sub =
-    m.layers + ' layers  ·  ' + m.at + ' of ' + m.count + '  ·  Palette: ' + m.paletteName;
+    (isNum(m.layers) ? m.layers + ' layers  ·  ' : '') + m.at + ' of ' + m.count + '  ·  Palette: ' + m.paletteName;
   const subW = cv.textWidth((m.format || ascii)(sub).slice(0, 140), 19, { literal: true });
   const sx = W / 2 - (subW + 96) / 2;
   drawLabel(cv, sub, sx, cy + ch + 84, 19, t.dim);

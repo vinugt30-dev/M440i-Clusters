@@ -84,26 +84,49 @@ async function watch(iface, instance, handlers, log, opts) {
         const p = await nativeTick(() => someip.buildProxy(cfg, String(instance)).then((px) => px.init().then(() => px)));
         res.proxy = p;
         let poll = null, down = false;
+        // M440i 1.6.1. Invalidate a pending read on a newer event or provider loss.
+        const sequence = Object.create(null);
+        let epoch = 0;
+        const unavailable = () => {
+            res.available = false;
+            epoch++;
+            if (opts && opts.onUnavailable) opts.onUnavailable();
+        };
         // (the poll stopped too: it went on asking a proxy that was shut down)
-        res.shutdown = () => { down = true; uncount(); if (poll) { clearInterval(poll); poll = null; } return Promise.resolve().then(() => p.shutdown && p.shutdown()).catch(() => {}); };
+        res.shutdown = () => { down = true; unavailable(); uncount(); if (poll) { clearInterval(poll); poll = null; } return Promise.resolve().then(() => p.shutdown && p.shutdown()).catch(() => {}); };
         const fields = Object.keys(handlers || {});
-        const fetchAll = () => fields.forEach((f) => {
+        const fetchAll = (pollOnly) => fields.forEach((f) => {
+            if (down || !res.available || (pollOnly && opts && opts.pollFields && !opts.pollFields.includes(f))) return;
             if (cfg.fields && cfg.fields[f] && cfg.fields[f].getter) {
-                p.getValue(f, 3000).then((v) => handlers[f](v)).catch(() => {});
+                const at = Date.now(), ticket = sequence[f] = (sequence[f] || 0) + 1, session = epoch;
+                p.getValue(f, 3000).then((v) => {
+                    if (down || !res.available || session !== epoch || sequence[f] !== ticket) return;
+                    if (opts && opts.pollFields && (Date.now() < at || Date.now() - at > opts.pollMs)) return;
+                    handlers[f](v);
+                }).catch(() => {});
             }
         });
         await nativeTick(() => {
-            try { return p.subscribeToAvailability((a) => { res.available = !!a; if (a) setImmediate(fetchAll); }); } catch (e) { return null; /* older binding */ }
+            try {
+                return p.subscribeToAvailability((a) => {
+                    if (!a) unavailable();
+                    else if (!down) { res.available = true; setImmediate(fetchAll); }
+                });
+            } catch (e) { return null; /* older binding */ }
         });
         for (const f of fields) {
             try {
-                await nativeTick(() => p.subscribe({ name: f, onReceive: (v) => { try { handlers[f](v); } catch (e) { if (log) log.warn(iface + '.' + f + ': ' + e); } } }));
+                await nativeTick(() => p.subscribe({ name: f, onReceive: (v) => {
+                    if (down || (opts && opts.onUnavailable && !res.available)) return;
+                    sequence[f] = (sequence[f] || 0) + 1;
+                    try { handlers[f](v); } catch (e) { if (log) log.warn(iface + '.' + f + ': ' + e); }
+                } }));
             } catch (e) {
                 if (log) log.warn('subscribe ' + iface + '.' + f + ': ' + e);
             }
         }
         if (p.isAvailable && p.isAvailable()) { res.available = true; fetchAll(); }
-        if (opts && opts.pollMs && !down) poll = setInterval(() => { if (res.available) setImmediate(fetchAll); }, opts.pollMs);
+        if (opts && opts.pollMs && !down) poll = setInterval(() => { if (res.available) setImmediate(fetchAll, true); }, opts.pollMs);
     } catch (e) {
         uncount();
         res.error = String(e);

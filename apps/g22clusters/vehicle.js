@@ -486,6 +486,7 @@ function startVehicle(ctx, opts) {
     ctx,
     ['rpm', 'speed', 'accel', 'temps', 'gear', 'torque', 'condition'],
     extra,
+    opts && opts.parkCheck,
   );
   if (opts && opts.redline) car.setRedline(opts.redline);
   let tyres = null; // the tyres' watch, once it is up

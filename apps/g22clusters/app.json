@@ -2,9 +2,8 @@
   "id": "g22clusters",
   "title": "M440i Clusters",
   "description": "Sixteen built-in display themes inspired by the G22. Independent idv7lol edition for iDrive 7.",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "maxDiskUsage": 52428800,
-  "startType": "autostart",
   "mguInternet": true,
   "vendor": "custom",
   "license": "GPL-3.0-or-later",
@@ -115,8 +114,8 @@
       "title": "M440i Clusters",
       "buttons": [
         [
-          "BTN_SHOW",
-          "Show"
+          "BTN_MODE_TEST",
+          "Mode test"
         ],
         [
           "BTN_THEME",
@@ -138,22 +137,6 @@
     }
   ],
   "settings": [
-    {
-      "key": "show",
-      "label": "Show on the cluster",
-      "type": "choice",
-      "default": "off",
-      "options": [
-        [
-          "off",
-          "Off (factory cluster)"
-        ],
-        [
-          "on",
-          "On"
-        ]
-      ]
-    },
     {
       "key": "clusterTheme",
       "label": "Theme",

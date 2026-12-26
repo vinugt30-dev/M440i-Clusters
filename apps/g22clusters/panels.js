@@ -16,4 +16,4 @@ function read(entry) {
     throw new Error('Panel and menu do not match');
   return pack;
 }
-module.exports = { read };
+module.exports = { read, parserVersion: stock.appVersion };
