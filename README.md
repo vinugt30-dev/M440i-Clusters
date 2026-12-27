@@ -1,4 +1,4 @@
-# M440i Clusters 1.8.3
+# M440i Clusters 1.8.4
 
 One app, 16 metric layouts for iDrive 7. Tap a layout in **Themes** to select it. The selection has no countdown or separate activation button. G22 appears first. **BMW original** releases the overlay and clears the startup selection.
 
@@ -8,27 +8,29 @@ One app, 16 metric layouts for iDrive 7. Tap a layout in **Themes** to select it
 
 1. Park in P, apply the parking brake and confirm the factory instruments are visible. Switch off any other cluster overlay, including Cluster Themes. Choose **BMW original** before updating this app. Leave **Start with car** off for the first check. If updating from 1.6.0, disable that version’s saved overlay first.
 2. In **MGU Store → Sources**, refresh the existing source or add GitHub repository `vinugt30-dev/M440i-Clusters`, branch `main`.
-3. Select **M440i Clusters 1.8.3**. Check the required components, cluster-render 0.8.15 or newer with cut-out support and mgu-deploy 0.8.27 or newer. MGU Store builds the package on the head unit. Follow any restart prompt.
-4. Open **Themes**. Tap a picture, swipe to another layout or use **Theme** to advance. Each selection applies directly. Wait in Park until the status says **Live**. Check all readings and factory warnings. Change colours in **Settings → Theme options** and set the shift cue in **Settings → Shift lights** while parked.
+3. Select **M440i Clusters 1.8.4**. Check the required components, cluster-render 0.8.15 or newer with cut-out support and mgu-deploy 0.8.27 or newer. MGU Store builds the package on the head unit. Follow any restart prompt.
+4. Open **About** to confirm 1.8.4, then check **Renderer** with BMW original selected. **If the instrument panel has gone dark, even briefly, stop here.** Leave the overlay off pending hardware diagnosis. A saved loss or quarantine keeps display protection active across updates. Do not erase it to retry.
 5. Select **BMW original** to restore the factory view. Verify it has returned before relying on it. If it stays dark, remain parked and follow [upstream recovery instructions](https://github.com/ALMSTRA/idv7lol/blob/main/docs/user/DEPLOYMENT.md). To remove the app, return to BMW original first and uninstall M440i Clusters through the Store.
 
-## Image loading and renderer diagnostics in 1.8.3
+## Panel loading and recovery in 1.8.4
 
-While parked, the app queues font and sprite textures before creating any visible layout layers. It submits at most one of these textures per engine tick and pauses when the renderer connection is backed up. Cancelling or reaching the five-second preparation deadline drops the queued assets. The Renderer tab shows preparation progress and retains a failure reason for this app session.
+This is an experimental source update. No vehicle test has established the cause of a brief panel interruption or confirmed this version prevents it. Keep BMW original selected on the road. A partial layout can be visible during loading. Verify the factory instruments and warnings independently after any interruption.
 
-This step confirms only that the local client has sent the data. The renderer cannot confirm hidden layers are drawn. Ordinary images and staged shaders still load separately, so the change cannot guarantee a simultaneous switch.
+- **Startup** clears the previous automatic selection and sets Start with car to Off once on upgrade. A recorded display loss stays in effect. Selecting a theme cannot clear it.
+- **Uploads** follow the renderer's reported bandwidth cap for font and sprite textures and pause on socket backpressure. A pair of identical, block-aligned ETC2 frames uses one frame. This halves that face's payload. Different frames and speed-driven animations are preserved. A refusal releases the overlay without sending a larger replacement texture.
+- **Drawing** puts digital speed in the first batch. The engine adds at most two compiled pieces per 250 ms stage. Small rectangular images cover the outer dial edges, leaving the BMW warning area and gear opening clear in the layout geometry. The native cut-out remains mandatory.
+- **Live** requires a shown panel, completed staging and current acknowledgements for required images and the speed, RPM and gear layers. A panel reporting `checking` pauses staging and cannot become Live. Older renderers that omit subscription state or report `unobservable` still require affirmative panel and layer events. Neither Live nor a verified subscription establishes physical visibility or correctness.
+- **Protection** releases the overlay on loss of a required live layer, a panel interruption, expired uploads, invalid motion inputs or refusal. The app never forces a slot back. An early panel loss within ten seconds of a display change, outside a vehicle power transition, or a renderer quarantine disables theme activation and startup restoration. Choosing BMW original remains available.
 
-In Park, a known image, sprite or texture-backed layer may briefly report stalled before its first upload finishes. The first stall starts a five-second limit for that layer. Repeated stalls cannot extend it. Required images must report shown before Live. The original overall loading deadline still applies. The engine skips fully transparent alternate face sprites when loading a colour. A renderer error, refused request, expired stall or stall after activation still releases the overlay.
+For offline or bench diagnostics, **Renderer** shows subscription state, target details and the first fault reported for the activation. Uploads have a five-second preparation limit and a five-second limit from each initial supported stall. The entire selection must complete within 30 seconds in Park. A timeout or stale reading cannot be extended by more stall events. The first early loss record is retained across restarts. Ordinary per-layer diagnostics last for this process only.
 
-This change addresses a possible startup race. It has not been verified on a vehicle. Partial display during startup remains possible. Confirm the factory display has returned. If any instrument disappears, stop testing and keep BMW original selected.
-
-While parked, open **Renderer** before closing the app. The first reported fault per activation includes the theme, event, reference, component when identifiable and up to 192 characters of the renderer's reason. An unmapped reference or missing reason means the app could not identify that detail. The last report stays in memory until another activation reports a fault or the app restarts. It cannot recover failures from earlier versions.
+See [published implementations and the verification plan](RENDERER_NOTES.md) for the code references, limits and test coverage.
 
 ## Start with car
 
 **Settings → Start with car** controls the layout. The package requests launch from the platform. Whether iDrive starts the app and supplies the required signals depends on the head unit.
 
-- **Off** is the default for new installs. An existing saved preference can survive an upgrade. The factory display stays selected at startup. Choosing a theme applies it for the current app session.
+- **Off** is the default for new installs. Version 1.8.4 also resets automatic restoration once on upgrade. The factory display stays selected at startup. Choosing a theme applies it for the current app session.
 - **On** requests the last successfully activated theme at the next app startup. When drive-mode mapping is enabled the current mode may override the base selection. Choosing BMW original cancels restoration until a theme is selected again.
 
 The app waits up to a minute at startup for valid parked inputs, a supported renderer and fresh speed and RPM. A confirmed departure cancels that attempt. The initial layout must finish loading in Park. A selection stays active while the app runs with valid data, including in Drive and when the menu loses focus. It cannot switch themes in motion. Power loss, platform shutdown or an interrupted connection can end the session.
@@ -39,7 +41,7 @@ Every theme reserves an opening for BMW messages before the first layer appears.
 
 The renderer must support cut-outs and report a 1920 × 720 panel. The lower-centre opening is 580 × 150 pixels at (740, 570), an estimate from the upstream project. Gauges are scaled together above it. While parked, compare a naturally occurring BMW pop-up, the warning lamps and the bottom strip with the original instruments. A stored notice on the centre screen alone cannot verify the pop-up position. If anything is hidden, misaligned or unreadable, choose **BMW original** immediately and keep the overlay off.
 
-Selection requires confirmed Park within 60 seconds, zero speed, fresh engine speed and live motion signals. Never shift gear to force activation. Missing or stale speed or RPM, an invalid selector, a renderer refusal or a system emergency stop requests release of the overlay. A dropped session requires a new parked selection. Never troubleshoot while moving.
+Selection requires confirmed Park within 60 seconds, zero speed, fresh engine speed and live motion signals. Never shift gear to force activation. Missing or stale speed or RPM, an invalid selector, a renderer refusal or a system emergency stop requests release of the overlay. A dropped session does not resume automatically. Keep the overlay off after a panel interruption. Never troubleshoot while moving.
 
 ## Display and data
 

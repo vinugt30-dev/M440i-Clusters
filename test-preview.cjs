@@ -116,6 +116,13 @@ function off() {
 // remain current on its own. Drive mode changes must not swap active layers.
 let delayImages=false, observedStalls=0;
 const uploadStarts=new WeakMap();
+const layerState=new WeakMap();
+function layerEvent(layer,state) {
+  if (layerState.get(layer)===state) return;
+  layerState.set(layer,state);
+  renderer._event({ev:'layer',ref:layer.ref,state});
+}
+let subscription='verified';
 function liveTicks(n, kmh=0, omit=null, mode=kmh?'COMFORT':'SPORT') {
   while (n--) {
     now += 250;
@@ -130,12 +137,15 @@ function liveTicks(n, kmh=0, omit=null, mode=kmh?'COMFORT':'SPORT') {
     store.set('drive.mode',mode,now);
     pause(); engine.tick();
     if (engine.shown) {
-      renderer.emit('target','panel','shown');
+      // Target events arrive only on changes, including across layout swaps.
+      if (engine.targetState.indexOf('shown')!==0 || engine.panelRendering!==(subscription||''))
+        renderer._event({ev:'target',target:'panel',state:'shown',rendering:subscription});
+      for (const p of engine.pieces) if (p.ref && p.visible) layerEvent(p,'shown');
       for (const i of engine.images) if (i.ref && i.visible) {
         if (!uploadStarts.has(i)) uploadStarts.set(i,now);
         const slow=delayImages && !i.img.visibleWhen && now-uploadStarts.get(i)<1250;
         if (slow) observedStalls++;
-        renderer.emit('layer',i.ref,slow?'stalled':'shown');
+        layerEvent(i,slow?'stalled':'shown');
       }
     }
   }
@@ -146,6 +156,7 @@ async function select() {
 }
 function active() {
   assert.ok(engine.enabled() && engine.shown && renderer.layers.size && !engine.waiting.length);
+  assert.ok(data._restoreLayout,'Session did not confirm Live');
   assert.ok(hasWindow(renderer),'The native warning area must stay open');
   assert.deepEqual(uncovered,[]);
   assert.equal(renderer.cutouts.size,1);
@@ -209,13 +220,28 @@ async function sportTests() {
   console.log('Sport tab, badge, seven readout settings, alternate units and 12-hour clock passed.');
 }
 async function geometryTests() {
-  const matte = req('./viewport').margins;
+  const view = req('./viewport');
   const original = {...data};
   let count=0;
   for (const driverCamera of ['on','off']) for (const keepStrip of ['on','off']) {
     liveTicks(2); off();
+    const v=view.create(driverCamera==='on',keepStrip==='on');
+    const expected=view.margins(v);
+    // Compare the complete rectangle union against the previous mask.
+    const cover=new Uint8Array(1920*720);
+    for (const r of expected) {
+      assert(r.x>=0 && r.y>=v.top && r.x+r.w<=1920 && r.y+r.h<=v.top+v.h);
+      for(let y=r.y;y<r.y+r.h;y++) for(let x=r.x;x<r.x+r.w;x++) cover[y*1920+x]++;
+    }
+    for(let y=0;y<720;y++) for(let x=0;x<1920;x++) {
+      const opaque=y>=v.top && y<v.top+v.h &&
+        !(x>=v.inner[0] && x<v.inner[1] && y<564) &&
+        !(x>=740 && x<1320 && y>=570) && !(x>=1196 && x<1424 && y>=658);
+      if (cover[y*1920+x]!==Number(opaque)) assert.fail('margin at '+x+','+y);
+    }
+    renderer.texts=driverCamera==='on';
     const prefs = {
-      driverCamera, keepStrip,
+      driverCamera, keepStrip, textLayers:renderer.texts?'on':'off',
       temperature: driverCamera==='on'?'fahrenheit':'celsius',
       power: keepStrip==='on'?'hp':'kw',
       pressure: driverCamera==='on'?'psi':'bar',
@@ -233,6 +259,7 @@ async function geometryTests() {
       assert(observedStalls>before,engine.theme.name+' did not exercise delayed upload');
       delayImages=false;
       const name=engine.theme.name;
+      assert.equal(engine.textMode,renderer.texts);
       seen.add(name);
       const supportsMap = ['Atlas','RS Dynamic'].includes(name);
       assert.equal(renderer.layerHosts.has('map'),supportsMap,name+' map host');
@@ -254,11 +281,11 @@ async function geometryTests() {
       for (const layer of renderer.layers.values()) {
         const o=layer.opts;
         if (o.target!=='panel' || layer.kind==='asset' || layer.kind==='font') continue;
-        if (layer.kind==='effect' && o.z===0 && o.fs===matte) {
-          margins++;
-          assert.equal(o.y,top);
-          assert.equal(o.y+o.h,keepStrip==='on'?646:662);
-          assert.equal(layer.uniforms['0:u_window'].v,'740 1320 570 0');
+        if (o.z===0) {
+          assert.equal(layer.kind,'image');
+          assert.equal(o.iw,8); assert.equal(o.ih,8);
+          assert(layer.image.every((b,j)=>b===(j%4===3?255:0)));
+          assert.deepEqual({x:o.x,y:o.y,w:o.w,h:o.h},expected[margins++]);
           continue;
         }
         assert.ok(o.z>0 && o.w>0 && o.h>0,name+' '+[layer.kind,o.z,o.x,o.y,o.w,o.h].join(' '));
@@ -267,7 +294,8 @@ async function geometryTests() {
         assert.ok(o.x>=0 && o.x+o.w<=1920,name+' outside panel');
         projected++;
       }
-      assert.equal(margins,1,name+' missing native margins');
+      assert.equal(margins,expected.length,name+' missing native margins');
+      assert(margins+projected<=64,name+' exceeded layer budget');
       assert.ok(projected>0,name+' has no projected content');
       count++;
     }
@@ -401,11 +429,66 @@ async function faultTests() {
   await cancel(()=>renderer.emit('refused','effect',1,'simulated'));
   await cancel(()=>renderer.emit('refused','cutout',1,'simulated'));
   await cancel(()=>renderer.emit('layer',1,'stalled','simulated'));
-  await cancel(()=>renderer.emit('target','panel','unavailable'));
+
+  for (const state of ['waiting','hidden','suspended','unknown']) {
+    await cancel(()=>{
+      const p=engine.pieces.find(p=>p.requiredGauge);
+      layerEvent(p,state); off();
+    });
+  }
+  await cancel(()=>renderer._event({ev:'target',target:'panel',state:'shown',rendering:'checking'}));
   await cancel(()=>renderer.emit('target','panel','idle'));
   await cancel(()=>{renderer.cuts=false});
   renderer.cuts=true;
   console.log('Stale or invalid motion inputs, inconsistent gear changes, required provider loss, demo, clock, panic and renderer failures release the panel. Recovery stays off.');
+}
+async function rendererTests() {
+  liveTicks(8); off();
+  renderer._event({ev:'status',text:'dcsm: Dcsm2 not available yet; subscription: no answer yet'});
+  await select(); liveTicks(16); off();
+  renderer._event({ev:'status',text:'dcsm: Dcsm2 available for 9 s; subscription: ok'});
+  liveTicks(4);
+  subscription='checking';
+  await select();
+  for(let i=0;i<40 && !engine.shown;i++) liveTicks(1);
+  assert(engine.shown && engine.waiting.length);
+  const left=engine.waiting.length;
+  liveTicks(4);
+  assert.equal(engine.waiting.length,left);
+  assert.equal(data._restoreLayout,'');
+  renderer._event({ev:'target',target:'panel',state:'waiting',holder:'stock',
+    rendering:'none',reason:'slot withdrawn',retry_in_ms:750});
+  off();
+  subscription='verified';
+  liveTicks(12); off();
+  assert.equal(data._restoreLayout,'');
+  await select(); liveTicks(48); active();
+  const old=engine.images.find(i=>i.img.sprite);
+  const ref=old.asset;
+  let writes=0;
+  const push=renderer.pixels;
+  renderer.pixels=(...a)=>{writes++;return push.apply(renderer,a)};
+  renderer._event({ev:'error',op:'asset',ref,reason:'etc2rgba refused'});
+  off(); assert.equal(writes,0); renderer.pixels=push;
+  renderer._event({ev:'target',target:'panel',state:'idle',rendering:'none'});
+  subscription='checking';
+  await select(); liveTicks(13);
+  assert(engine.shown && engine.waiting.length);
+  assert.equal(data._restoreLayout,'');
+  subscription='verified'; liveTicks(48); active();
+  assert(data._restoreLayout);
+  await clicks.BTN_ORIGINAL(); off();
+  for (const mode of ['unobservable',undefined]) {
+    renderer._event({ev:'target',target:'panel',state:'idle',rendering:'none'});
+    subscription=mode;
+    await select(); liveTicks(48); active();
+    await clicks.BTN_ORIGINAL(); off();
+  }
+  subscription='verified';
+  renderer._event({ev:'target',target:'panel',state:'idle',rendering:'none'});
+  await select(); liveTicks(48); active();
+  await clicks.BTN_ORIGINAL(); off();
+  console.log('Panel checking, withdrawal, verification, service availability and refused texture passed.');
 }
 async function startupTests() {
   const bg = {app:{},dataDir,spec,log,settings,signals:ctx.signals,onPanic:ctx.onPanic};
@@ -421,6 +504,10 @@ async function startupTests() {
   assert.ok(!clicks.BTN_SHOW && !clicks.BTN_MODE_TEST && !tap['theme-try']);
   assert.ok(settings.item('units').options.every(([,name])=>name.includes('km/h') && name.includes('L')));
   data.units='mph-fahrenheit'; data.show='on'; // legacy profile
+  delete data._panel184;
+  data.startWithCar='on'; data._restoreLayout=data.clusterTheme;
+  await reboot(); liveTicks(48); off();
+  assert.equal(data.startWithCar,'off'); assert.equal(data._restoreLayout,'');
   await reboot(true); liveTicks(16); off(); assert.equal(data.show,'off');
   await select(); liveTicks(48); active();
   assert.equal(data._restoreLayout,data.clusterTheme);
@@ -444,6 +531,53 @@ async function startupTests() {
   await select(); liveTicks(48); active();
   renderer.emit('disconnected'); off(); assert.equal(data._restoreLayout,'');
   await reboot(); assert.equal(engine,null);
+  await reboot(true); liveTicks(12); off();
+  await select(); liveTicks(48); active();
+  settings.set('startWithCar','on');
+  renderer.emit('target','hud','unavailable');
+  active();
+  // A panel-only loss while the HUD has no new event, one second after mapping.
+  await clicks.BTN_ORIGINAL(); off();
+  renderer._event({ev:'target',target:'panel',state:'idle',rendering:'none'});
+  await select();
+  for (let i=0;i<32 && !engine.shown;i++) liveTicks(1);
+  assert(engine.shown);
+  const mappedAt=now;
+  liveTicks(4);
+  assert.equal(now-mappedAt,1000);
+  assert(engine.shown);
+  for(const l of renderer.layers.values()) assert.notEqual(l.opts.target,'hud');
+  renderer._event({ev:'target',target:'panel',state:'unavailable',reason:'test panel loss'});
+  off();
+  const trip = data._displayGuard;
+  assert(trip && JSON.parse(trip).theme);
+  assert.equal(JSON.parse(trip).detail,'test panel loss');
+  assert.equal(data.startWithCar,'off');
+  assert.equal(data._restoreLayout,'');
+  await clicks.BTN_ORIGINAL(); await clicks.BTN_THEME(); liveTicks(48); off();
+  assert.equal(data._displayGuard,trip);
+  await reboot(true); liveTicks(48); await select(); liveTicks(48); off();
+  assert.equal(data._displayGuard,trip);
+  settings.set('startWithCar','on'); assert.equal(data.startWithCar,'off');
+  renderer._event({ev:'quarantine',reason:'second incident'});
+  assert.equal(data._displayGuard,trip);
+  // Independent simulated installation, quarantined before its first layer.
+  Object.assign(data,{_displayGuard:'',startWithCar:'on',_restoreLayout:key});
+  await reboot();
+  renderer._event({ev:'quarantine',reason:'boot quarantine'});
+  const blocked=data._displayGuard;
+  assert.equal(JSON.parse(blocked).detail,'boot quarantine');
+  assert.equal(data.startWithCar,'off'); assert.equal(data._restoreLayout,'');
+  liveTicks(48); off();
+  await reboot(true); liveTicks(48); await select(); liveTicks(48); off();
+  assert.equal(data._displayGuard,blocked);
+  // Retain an existing pre-1.8.4 guard record even without renderer detail.
+  const legacy=JSON.stringify({theme:'Stealth',ms:950,at:now-1000});
+  Object.assign(data,{_panel184:0,_displayGuard:legacy,startWithCar:'on',_restoreLayout:key});
+  await reboot(true); liveTicks(48); await select(); liveTicks(12); off();
+  assert.equal(data._displayGuard,legacy);
+  assert.equal(data.startWithCar,'off'); assert.equal(data._restoreLayout,'');
+  console.log('Panel-only loss and early quarantine remain blocked across selection and restart.');
   console.log('Fresh and upgraded profiles, both startup options, headless and normal launch, movement before activation, timeout, original and fault recovery passed.');
 }
 async function test() {
@@ -460,6 +594,7 @@ async function test() {
   await geometryTests();
   await modeTests();
   await faultTests();
+  await rendererTests();
   await startupTests();
   assert.deepEqual(uncovered,[]);
   assert.ok(cutEvents.some(e=>e.rect && e.active===0));

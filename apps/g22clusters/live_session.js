@@ -22,7 +22,7 @@ class LiveSession {
     this.seenPanel = false;
     this.started = null;
     this.uploads = new Map();
-    this.shownImages = new Set();
+    this.shownLayers = new Set();
   }
   active() { return this.key !== null; }
   start(key, now) {
@@ -75,9 +75,8 @@ class LiveSession {
     if (!recent(this.at.rpm, now)) return 'Waiting for live engine speed.';
     return '';
   }
-  // Never start a delayed first frame after departure. Only a fresh target
-  // event in this session can acknowledge the panel. This is not a guarantee
-  // of hardware visibility or correct rendering.
+  // A mapping alone is not a display acknowledgement. A new session
+  // also needs the current layout's own required layers.
   panel(state, disabled, shown) {
     if (!this.active()) return;
     if (disabled || state === 'unavailable' || (this.seenPanel && state !== 'shown'))
@@ -87,13 +86,14 @@ class LiveSession {
   // An image or a texture-backed layer can be announced before the renderer receives its pixels.
   // Only a first upload in Park may wait. Never extend a deadline on repeats.
   imageEvent(engine, ref, state, parked, now) {
-    if (!this.active() || this.ready || !ref) return false;
+    if (!this.active() || !ref) return false;
     if (state === 'shown') {
-      this.shownImages.add(ref);
+      this.shownLayers.add(ref);
       this.uploads.delete(ref);
       return false;
     }
-    if (state !== 'stalled' || !parked || this.shownImages.has(ref)) return false;
+    const wasShown = this.shownLayers.delete(ref);
+    if (this.ready || state !== 'stalled' || !parked || wasShown) return false;
     const image = engine.images.find(i => i.ref === ref);
     const piece = engine.pieces.find(p => p.ref === ref);
     const uploading = image && image.visible && !image.img.visibleWhen &&
@@ -104,6 +104,10 @@ class LiveSession {
     if (!this.uploads.has(ref)) this.uploads.set(ref, now);
     return true;
   }
+  required(engine, ref) {
+    return engine.images.some(i => i.ref === ref && !i.img.visibleWhen) ||
+      engine.pieces.some(p => p.ref === ref && p.requiredGauge);
+  }
   expiredUpload(now) {
     for (const [ref, start] of this.uploads) {
       if (now < start || now - start >= 5000) return ref;
@@ -112,11 +116,20 @@ class LiveSession {
   }
   checkPanel(engine, parked, now) {
     if (engine.failed === engine.theme) return 'Layout failed.';
-    // A panel acknowledgement alone may precede the first layer event.
-    const imagesReady = this.ready || engine.images.every(i =>
-      !i.ref || i.img.visibleWhen || this.shownImages.has(i.ref));
-    const complete = imagesReady && !this.uploads.size && this.seenPanel && engine.shown && !engine.waiting.length &&
-      engine.targetState.indexOf('shown') === 0;
+    // Target notifications are change-only. Across a quick swap the panel
+    // may stay verified. Only positive acknowledgements for the new, unique
+    // image refs can substitute for a repeated target event on this connection.
+    const imagesReady = engine.images.every(i =>
+      !i.ref || i.img.visibleWhen || this.shownLayers.has(i.ref));
+    const gaugesReady = engine.pieces.every(p =>
+      !p.requiredGauge || (p.ref && this.shownLayers.has(p.ref)));
+    const mapped = /^shown(?:$|[ :])/.test(engine.targetState);
+    if (!this.seenPanel && engine.shown && mapped && engine.panelRendering === 'verified' &&
+        imagesReady && engine.images.some(i => i.ref && !i.img.visibleWhen && this.shownLayers.has(i.ref)))
+      this.seenPanel = true;
+    const subscribed = engine.subscriptionReady();
+    const complete = mapped && subscribed && imagesReady && gaugesReady && !this.uploads.size &&
+      this.seenPanel && engine.shown && !engine.waiting.length;
     if (!this.ready) {
       if (!parked || now < this.started || now - this.started >= 30000)
         return 'Display did not finish loading in Park.';

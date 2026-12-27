@@ -15,7 +15,7 @@ const bind = new Function('client','session','engine','parkCheck','rendererFault
   "return {tick:permitted,report:()=>lastFault};");
 function setup() {
   const client = new (require('events').EventEmitter)();
-  const engine={theme:{},shown:true,targetState:'shown',waiting:[],pieces:[],fontRefs:{},
+  const engine={theme:{},shown:true,targetState:'shown',subscriptionReady:()=>true,waiting:[],pieces:[],fontRefs:{},
     images:[11,12].map(ref=>({ref,visible:true,img:{key:'img'+ref}}))};
   const session=new LiveSession(()=>session.reset());
   const clock={time:0,park:true,issue:'',now:()=>clock.time};
@@ -56,4 +56,23 @@ for(const fault of ['timeout','late','unknown','error','refusal','departure','st
   api.tick(); assert(!session.active(),fault);
   emit(11,'shown'); assert(!session.active() && !session.uploads.size);
 }
-console.log('11 startup and shutdown simulations passed');
+{
+  const {api,session,emit,engine}=setup();
+  engine.subscriptionReady=()=>false;
+  session.panel('shown',false,true);
+  emit(11,'shown'); emit(12,'shown'); api.tick();
+  assert(session.active() && !session.ready);
+  emit(12,'waiting'); engine.subscriptionReady=()=>true;
+  api.tick(); assert(!session.ready); // an earlier shown event is no longer valid
+  emit(12,'shown'); api.tick(); assert(session.ready);
+  emit(12,'hidden'); assert(!session.active());
+}
+{
+  const {api,session,emit,clock,engine}=setup();
+  engine.subscriptionReady=()=>false;
+  session.panel('shown',false,true);
+  emit(11,'shown'); emit(12,'shown');
+  clock.time=29999; api.tick(); assert(session.active() && !session.ready);
+  clock.time=30000; api.tick(); assert(!session.active());
+}
+console.log('13 startup and shutdown simulations passed');

@@ -106,6 +106,13 @@ async function runClusters(ctx) {
     const remember = (key) => {
       if (saved() !== key) settings.set('_restoreLayout', key);
     };
+    // A successful start on an older renderer path cannot arm this one.
+    // Do not erase a recorded display loss during this one-time migration.
+    if (settings.get('_panel184') !== 1) {
+      remember('');
+      if (settings.get('startWithCar') === 'on') settings.set('startWithCar', 'off');
+      settings.set('_panel184', 1);
+    }
     const boot = Date.now();
     let restoreKey = '';
     let pending = settings.get('startWithCar') === 'on' ? saved() : '';
@@ -235,10 +242,16 @@ async function runClusters(ctx) {
     };
 
     let cutOpen = false; // the Check Control cut-out is open (followCheckControl)
-    // A previously tripped guard needs an explicit parked retry.
+    // Keep a recorded loss latched across selection and startup.
     const guard = new DisplayGuard(settings);
+    if (guard.trip()) {
+      pending = '';
+      remember('');
+      if (settings.get('startWithCar') === 'on') settings.set('startWithCar', 'off');
+    }
     const turnedOff = (why) => {
-      rendererFault('Display interrupted by the renderer.');
+      captureFault('display protection', null, why);
+      rendererFault('Display protection active. Keep BMW original.');
       log.warn(
         why +
           ': display stopped. Theme ' +
@@ -258,7 +271,9 @@ async function runClusters(ctx) {
       return available() && parkCheck.ready(Date.now());
     }
     function liveIssue(now) {
+      if (guard.trip()) return 'Display protection active. Keep BMW original.';
       if (!available()) return 'Live vehicle data and a connected renderer are required. Turn demo off.';
+      if (engine && engine.dcsmDown) return 'BMW display service unavailable. Keep BMW original.';
       if (!client.cuts) return 'Update cluster-render for Check Control support.';
       if (!/(^|,)panel:1920x720(,|$)/.test(String(client.targets || '')))
         return 'BMW message window requires a 1920 x 720 panel.';
@@ -278,13 +293,22 @@ async function runClusters(ctx) {
           captureFault('load error', null, engine.loadFault || reason);
           rendererFault('Layout failed. See Renderer.');
         }
-        else endDisplay(reason);
+        else if (reason === 'Display interrupted.' || reason === 'Display did not finish loading in Park.') {
+          captureFault('panel incomplete', null, panelStatus());
+          rendererFault(reason);
+        } else endDisplay(reason);
         return false;
       }
       if (!wasReady && session.ready) remember(restoreKey);
       return true;
     }
-    // Capture before engine listeners can replace a rejected texture or font.
+    let retryMs = 0;
+    function panelStatus() {
+      return 'Panel ' + (engine.targetState || 'unknown') +
+        ' / rendering ' + (engine.panelRendering || 'unreported') +
+        (retryMs ? ' / retry ' + retryMs + ' ms' : '');
+    }
+    // Capture a fault before teardown discards the layer references.
     // Never let diagnostics interrupt the existing fault and shutdown handlers.
     let lastFault = [];
     let captured = false;
@@ -325,6 +349,10 @@ async function runClusters(ctx) {
       if (state === 'error') return captureFault(state, ref, reason);
       const now = Date.now();
       if (uploadExpired(now)) return;
+      if (session.ready && state !== 'shown' && session.required(engine, ref)) {
+        captureFault('layer ' + state, ref, reason || 'Required layer no longer shown');
+        return rendererFault('Instrument layer lost. See Renderer.');
+      }
       if (session.imageEvent(engine, ref, state, state === 'stalled' && parkCheck.ready(now), now)) return;
       if (state === 'stalled') captureFault(state, ref, reason);
     });
@@ -356,24 +384,44 @@ async function runClusters(ctx) {
       hold: vehicle.hold,
       settleMs: SETTLE_MS,
       stageMs: STAGE_MS,
-      onLoss: (ms) => {
-        if (guard.lost(ms, vehicle.hold(), current.theme.name, Date.now()))
+      onLoss: (ms, reason) => {
+        if (guard.lost(ms, vehicle.hold(), current.theme.name, Date.now(), reason))
           turnedOff(
-            'the cluster restarted ' + Math.round(ms) + ' ms after the layout changed on it',
+            'panel unavailable ' + Math.round(ms) + ' ms after the layout changed on it',
           );
       },
     });
-    client.on('ready', () =>
-      log.info('cluster-render connected: ' + client.backend + ' ' + client.targets),
-    );
+    client.on('ready', () => {
+      log.info('cluster-render connected: ' + client.backend + ' ' + client.targets);
+      client.status();
+    });
+    client.on('status', () => {
+      if (!engine.dcsmDown || !showing()) return;
+      const why = 'BMW display service unavailable';
+      if (engine.shown && engine.targetState.indexOf('shown') === 0 &&
+          guard.lost(Date.now() - engine.changedAt, vehicle.hold(), current.theme.name, Date.now(), why))
+        return turnedOff(why);
+      captureFault('panel unavailable', null, why);
+      rendererFault(why);
+    });
     client.on('disconnected', () => {
+      retryMs = 0;
+      captureFault('connection lost', null, 'Renderer disconnected');
       rendererFault('Renderer disconnected.');
       log.warn('cluster-render disconnected');
     });
-    client.on('target', (target, state, holder, reason, guideDisabled, disabled) => {
+    client.on('target', (target, state, holder, reason, guideDisabled, disabled, rendering, retry) => {
       if (target !== 'panel') return;
+      retryMs = Number.isFinite(retry) && retry > 0 ? retry : 0;
+      if (session.ready && state === 'shown' && !engine.subscriptionReady()) {
+        captureFault('panel subscription', null, panelStatus());
+        return rendererFault('Panel subscription lost. See Renderer.');
+      }
       if (session.active() && (disabled || state === 'unavailable' ||
-          (session.seenPanel && state !== 'shown'))) remember('');
+          (session.seenPanel && state !== 'shown'))) {
+        captureFault('panel ' + state, null, panelStatus());
+        remember('');
+      }
       session.panel(state, disabled, engine.shown);
       if (state === 'unavailable') endDisplay('Cluster unavailable.');
     });
@@ -385,15 +433,15 @@ async function runClusters(ctx) {
       }
       if (state === 'error' || state === 'stalled') rendererFault('Layer failed. See Renderer.');
     });
-    // cluster-render 0.9.0: an app whose layers keep making the cluster restart is kept off it until
-    // the next ignition cycle; '' = the connection that said so is gone.
+    // cluster-render 0.9.0 and newer report quarantine. An empty reason
+    // means the connection closed and does not remove display protection.
     client.on('quarantine', (reason) => {
       if (!reason) return;
       log.warn('cluster-render keeps the layout off the cluster: ' + reason);
-      if (showing()) {
-        guard.quarantined(current.theme.name, Date.now());
-        turnedOff('kept off by the renderer');
-      }
+      // Quarantine can arrive in place of the hello, before any session.
+      pending = '';
+      guard.quarantined(current.theme.name, Date.now(), reason);
+      turnedOff('kept off by the renderer');
     });
     client.on('budget', (cap, max, reason) =>
       log.info(
@@ -489,7 +537,12 @@ async function runClusters(ctx) {
         layoutNote = 'Choose in Park at zero speed with live data and demo off.';
         return;
       }
-      if (automatic && (guard.trip() || settings.get('startWithCar') !== 'on')) return;
+      if (guard.trip()) {
+        endDisplay();
+        layoutNote = 'Display protection active. Keep BMW original. See Renderer.';
+        return;
+      }
+      if (automatic && settings.get('startWithCar') !== 'on') return;
       const issue = liveIssue(Date.now());
       if (issue || !bundled(key)) {
         layoutNote = issue || 'Select a built-in theme.';
@@ -510,7 +563,6 @@ async function runClusters(ctx) {
         return;
       }
       endDisplay();
-      if (!automatic) guard.clear();
       // Disarm before a new layout loads. Only a fresh panel acknowledgement
       // and completed staging can make a selection eligible for the next boot.
       remember('');
@@ -566,7 +618,7 @@ async function runClusters(ctx) {
       followCheckControl();
     }, 250);
 
-    setInterval(() => { if (engine.shown) client.status(); }, 5000);
+    setInterval(() => { if (client.ready && !client.blocked) client.status(); }, 5000);
     if (!ui) return; // headless automatic start, no screen APIs or USB tasks
 
     const sport = new extras.Sport(settings, vehicle.store, utcOffset);
@@ -825,7 +877,10 @@ async function runClusters(ctx) {
       if (refreshKeys.indexOf(k) >= 0 || /^modeTheme/.test(k)) dirtyLayout = true;
       redraw();
       if (k === THEME) selectLayout(settings.get(THEME), false);
-      if (k === 'startWithCar') pending = '';
+      if (k === 'startWithCar') {
+        pending = '';
+        if (guard.trip() && settings.get(k) === 'on') settings.set(k, 'off');
+      }
       if (k === 'demo' && settings.get(k) === 'on') endDisplay('Demo data enabled.');
       if (k === 'palette' && parked()) {
         if (shownColour !== currentChoices().colour) {
@@ -949,7 +1004,7 @@ async function runClusters(ctx) {
             '  ·  shift programme ' +
             (text('transmission.mode') || '-') +
             '  ·  layout: ' +
-            (session.ready ? current.theme.name : 'BMW original'),
+            (session.ready ? current.theme.name : showing() ? 'Loading' : 'BMW original'),
           fuel: vs.fuel,
           providers: vs.providers,
           recording:
@@ -976,8 +1031,8 @@ async function runClusters(ctx) {
           raw: Object.keys(vs.raw).map((k) => k + ': ' + vs.raw[k]),
           connected: st.connected,
           quarantine: st.quarantine,
-          lines: (engine.preload ? ['Preparing textures / remaining: ' + engine.preload.queue.length +
-            (client.blocked ? ' / waiting for connection' : '')] : []).concat(lastFault, (engine.rendererStatus || 'open this page with the layout showing')
+          lines: guard.details().concat([panelStatus()]).concat(engine.preload ? ['Preparing textures / remaining: ' + engine.preload.queue.length +
+            (client.blocked ? ' / waiting for connection' : '')] : []).concat(lastFault, (engine.rendererStatus || '')
             .split('\n')
             .filter((l) => !/effect of idv7lol/.test(l))),
           footer:
@@ -999,7 +1054,7 @@ async function runClusters(ctx) {
           drawLabel(
             cv,
             'Layout: ' +
-              (showing() ? 'Live' : 'BMW original') +
+              (session.ready ? 'Live' : showing() ? 'Loading' : 'BMW original') +
               '   ·   Theme: ' +
               current.theme.name +
               '   ·   Palette: ' +

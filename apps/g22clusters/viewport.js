@@ -27,23 +27,23 @@ function create(camera, keepStrip) {
   const h = strip + (keepStrip ? 0 : 16) - top;
   return {project, top, h, inner:[x(0), x(1920), bottom, top]};
 }
-const margins = [
-  '#version 100',
-  '#ifdef GL_FRAGMENT_PRECISION_HIGH',
-  'precision highp float;',
-  '#else',
-  'precision mediump float;',
-  '#endif',
-  'varying vec2 v_uv;',
-  'uniform vec2 u_size;',
-  'uniform vec4 u_inner;',
-  'uniform vec4 u_window;',
-  'void main() {',
-  '  vec2 p = v_uv * u_size + vec2(0.0, u_inner.w);',
-  '  bool innerArea = p.x >= u_inner.x && p.x < u_inner.y && p.y < u_inner.z;',
-  '  bool messageArea = p.x >= u_window.x && p.x < u_window.y && p.y >= u_window.z;',
-  '  bool gearArea = p.x >= 1196.0 && p.x < 1424.0 && p.y >= 658.0;',
-  '  gl_FragColor = vec4(0.0, 0.0, 0.0, (innerArea || messageArea || gearArea) ? 0.0 : 1.0);',
-  '}',
-].join('\n');
-module.exports = {create, margins, windowBounds:[WINDOW.x, WINDOW.x + WINDOW.w, WINDOW.y, 0]};
+// Draw only the opaque strips. A single stretched solid tile per rectangle
+// avoids running a custom fragment program over the whole instrument panel.
+function margins(view) {
+  const [left, right, bottom, top] = view.inner;
+  const end = top + view.h;
+  const rectangles = [];
+  function add(x, y, x2, y2) {
+    if (x < x2 && y < y2) rectangles.push({x, y, w: x2 - x, h: y2 - y});
+  }
+  add(0, top, left, bottom);
+  add(right, top, 1920, bottom);
+  add(0, bottom, 1920, WINDOW.y);
+  add(0, WINDOW.y, WINDOW.x, end);
+  // The right edge of the BMW opening overlaps the factory gear region.
+  const rightEdge = WINDOW.x + WINDOW.w;
+  add(rightEdge, WINDOW.y, 1920, Math.min(658, end));
+  add(Math.max(rightEdge, 1424), 658, 1920, end);
+  return rectangles;
+}
+module.exports = {create, margins};

@@ -1,17 +1,8 @@
 'use strict';
 /**
- * display_guard.js - the layout off, and kept off, after the cluster restarted with it on.
- *
- * Layers too heavy for the KOMBI make it restart 1 to 3 s after they reach it: the cluster and the
- * HUD go dark and its display service goes away (cluster-render README, "Loss guard"). The
- * renderer keeps such an app off after two of those, but only until the next ignition cycle or
- * its next start, and "Show on the cluster" is a saved setting: the layout went up again at every
- * start and took the cluster down again (issue #30).
- *
- * So the first loss within WINDOW_MS of the layout reaching the display turns Show off, which is
- * kept, and what happened is kept too, for the page. Only the driver turns it on again, parked.
- *
- * Node 8: CommonJS, ES2017, builtins only.
+ * Keep the first early panel loss or renderer quarantine across launches.
+ * A panel-only interruption does not establish a cluster or HUD restart.
+ * Only the renderer knows why the service withdrew the target.
  */
 
 /** cluster-render's own window for a loss it puts down to an app (loss_guard_window_ms). */
@@ -40,25 +31,31 @@ class DisplayGuard {
    * vehicle.js hold(): while the car switches on or off the service goes away by itself.
    * Returns whether the layout was turned off.
    */
-  lost(ms, hold, theme, now) {
+  lost(ms, hold, theme, now, reason) {
     if (hold || !(ms >= 0 && ms <= WINDOW_MS)) return false;
-    this._turnOff(theme, ms, now);
+    this._turnOff(theme, ms, now, reason);
     return true;
   }
 
   /** The renderer itself keeps the app off (its quarantine event). */
-  quarantined(theme, now) {
-    this._turnOff(theme, null, now);
+  quarantined(theme, now, reason) {
+    this._turnOff(theme, null, now, reason);
   }
 
-  _turnOff(theme, ms, now) {
-    this.settings.set(KEY, JSON.stringify({ theme: String(theme), at: now, ms }));
-    this.settings.set('show', 'off');
+  _turnOff(theme, ms, now, reason) {
+    const detail = String(reason || '').replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 72);
+    if (!this.trip()) this.settings.set(KEY, JSON.stringify({ theme: String(theme), at: now, ms, detail }));
+    this.settings.set('_restoreLayout', '');
+    this.settings.set('startWithCar', 'off');
   }
 
-  /** The driver turns the layout on again. */
-  clear() {
-    if (this.settings.get(KEY)) this.settings.set(KEY, '');
+  details() {
+    const t = this.trip();
+    if (!t) return [];
+    return ['Display protection active / ' + t.theme,
+      t.ms === null ? 'Renderer quarantine' : 'Panel unavailable ' + t.ms + ' ms after display change',
+      t.detail || 'No renderer reason supplied.',
+      'Keep BMW original. No further theme tests.'];
   }
 }
 

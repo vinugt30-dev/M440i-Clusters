@@ -36,7 +36,7 @@ for (const entry of index.themes) {
     }};
     const drain=()=>{client.blocked=false; client._pump()};
     const prepare = () => {
-      for (let i=0;i<24 && !engine.shown && !engine.failed;i++) {
+      for (let i=0;i<200 && !engine.shown && !engine.failed;i++) {
         now+=20;
         drain();
         engine.setShown(true);
@@ -55,13 +55,46 @@ for (const entry of index.themes) {
     assert.equal(client.layers.size,0);
     drain();
     assert.equal(frames,1);
+    const cap = colour==='red' ? 2000 : 5500;
+    client._event({ev:'budget',cap_kb_per_s:cap,max_kb_per_s:5500});
+    assert.equal(engine.uploadKB,cap);
+    const writes=[];
+    const pixels=client.pixels.bind(client);
+    client.pixels=(ref,b,p)=>{
+      if (client.layers.get(ref).kind==='asset') writes.push({now,bytes:p.length});
+      return pixels(ref,b,p);
+    };
     prepare();
+    assert(writes.length>1);
+    writes.slice(1).forEach((w,n)=>assert(w.now-writes[n].now>=writes[n].bytes*1000/(1024*cap)));
     assert(frames>1);
     while (client.blocked && frames<100) drain();
     assert(!client.blocked);
     assert(engine.shown,entry.name+' '+errors.join(' '));
-    client.emit('target','panel','shown');
+    client._event({ev:'target',target:'panel',state:'shown',rendering:'checking'});
     session.panel('shown',false,true);
+    const initial=engine.pieces.filter(p=>p.ref);
+    assert(initial.length<=2 && initial.some(p=>p.piece.dynamics.some(d=>
+      d.kind==='text' && d.binding.signal==='vehicle.speed')),entry.name+' speed delayed');
+    const waiting=engine.waiting.length;
+    assert(waiting>0);
+    now+=1000;
+    engine._stage(now);
+    assert.equal(engine.waiting.length,waiting);
+    assert.equal(engine.panelRendering,'checking');
+    client._event({ev:'target',target:'panel',state:'shown',rendering:'verified'});
+    let compact=0;
+    for(const i of engine.images.filter(i=>i.img.sprite && i.ref)) {
+      const original=pkg.images[i.img.file];
+      const sent=client.layers.get(i.asset).image;
+      if (i.img.sprite.frames===1) {
+        assert.equal(i.img.sprite.rows,1);
+        assert.equal(i.anim,0);
+        assert(Buffer.concat([sent,sent]).equals(original));
+        compact++;
+      } else assert(sent.equals(original));
+    }
+    assert.equal(compact,1,entry.name+' face');
     const imgs=engine.images.filter(i=>i.ref && !i.img.visibleWhen);
     assert(imgs.length && imgs.every(i=>!i.img.sprite || i.img.opacity>0));
     for (const i of imgs) {
@@ -69,16 +102,42 @@ for (const entry of index.themes) {
       assert(session.imageEvent(engine,i.ref,'stalled',true,now),entry.name+' '+i.img.key);
     }
     assert(!session.checkPanel(engine,true,now) && !session.ready);
-    now=1500;
+    now+=1500;
     for(const i of imgs) session.imageEvent(engine,i.ref,'shown',true,now);
     for(let step=0;step<60 && engine.waiting.length;step++) {
       now+=400;
+      const before=engine.waiting.length;
+      client.blocked=true;
       engine._stage(now);
+      assert.equal(engine.waiting.length,before);
+      drain();
+      engine._stage(now);
+      assert(before-engine.waiting.length<=2);
+      while(client.blocked) drain();
     }
+    const gauges=engine.pieces.filter(p=>p.requiredGauge);
+    for(const signal of ['vehicle.speed','engine.rpm','transmission.gear'])
+      assert(gauges.some(p=>p.piece.dynamics.some(d=>d.binding && d.binding.signal===signal)),
+        entry.name+' no required '+signal);
+    assert(!session.checkPanel(engine,true,now) && !session.ready);
+    for(const p of gauges) session.imageEvent(engine,p.ref,'shown',true,now);
     assert(!session.checkPanel(engine,true,now) && session.ready,entry.name+' did not finish');
+    session.imageEvent(engine,gauges[0].ref,'waiting',true,now);
+    assert.equal(session.checkPanel(engine,true,now),'Display interrupted.');
     assert(!session.imageEvent(engine,imgs[0].ref,'stalled',true,now));
     engine.setShown(false);
     assert.equal(client.layers.size,0,entry.name+' leaked layers');
+    prepare();
+    assert(engine.pieces.filter(p=>p.ref).length<=2);
+    client.emit('target','panel','shown');
+    while(client.blocked) drain();
+    const original=engine.waiting[0].make;
+    const pending=engine.waiting[0];
+    pending.make=(piece,pal)=>{original(piece,pal); throw Error('injected stage error')};
+    now+=500;
+    assert.throws(()=>engine._stage(now),/injected stage error/);
+    engine.setShown(false);
+    assert.equal(client.layers.size,0,'partial stage leaked');
     client.blocked=true;
     engine.setShown(true);
     now+=5000;

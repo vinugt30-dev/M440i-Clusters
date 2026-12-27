@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // Copyright (C) 2026 Robert Nisipeanu
 /**
+ * Modified for M440i Clusters 1.8.4: preserve target subscription and retry fields.
  * Node 8 client for the cluster render service (../PROTOCOL.md): an app's
  * layers on the instrument cluster and the HUD. Copy this file into an app's
  * src/ and bundle it like any other module; it needs only the `net` and
@@ -10,7 +11,7 @@
  *   const cr = new ClusterRender('robertn_myapp');
  *   const badge = cr.image({ target: 'panel', klass: 'overlay', x: 1700, y: 40, w: 160, h: 64, iw: 160, ih: 64 });
  *   cr.on('layer', (ref, state, reason) => { ... });   // shown, waiting, suspended, stalled, hidden, error
- *   cr.on('target', (name, state, holder, reason, guideDisabled, disabled) => { ... });
+ *   cr.on('target', (name, state, holder, reason, guideDisabled, disabled, rendering, retryMs) => { ... });
  *   cr.on('budget', (capKb, maxKb, reason) => { ... });
  *   cr.on('fps_cap', (fps, app) => { ... });   // another app holds this one's videos (0: released)
  *   cr.on('quarantine', (reason) => { ... });   // kept off the display until the next ignition cycle ('': connection gone)
@@ -365,7 +366,8 @@ class ClusterRender extends EventEmitter {
         } else if (ev.ev === 'layer') {
             this.emit('layer', ev.ref, ev.state, ev.reason);
         } else if (ev.ev === 'target') {
-            this.emit('target', ev.target, ev.state, ev.holder, ev.reason, ev.guide_disabled === 1, ev.disabled === 1);
+            this.emit('target', ev.target, ev.state, ev.holder, ev.reason, ev.guide_disabled === 1, ev.disabled === 1,
+                ev.rendering, ev.retry_in_ms);
         } else if (ev.ev === 'budget') {
             this.emit('budget', ev.cap_kb_per_s, ev.max_kb_per_s, ev.reason);
         } else if (ev.ev === 'quarantine') {

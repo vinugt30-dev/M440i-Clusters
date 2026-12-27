@@ -1,5 +1,7 @@
-M440i Clusters, 1.8.3 (2026-12-26)
+M440i Clusters, 1.8.4 (2026-12-27)
 Independent modification of ALMSTRA/idv7lol 0.2.38.
+Version 1.8.4 paces uploads, simplifies edge drawing, stages gauges first,
+checks panel and layer acknowledgements and retains display protection.
 Version 1.8.3 stages font and sprite assets before drawing the layout.
 Version 1.8.2 handles parked texture uploads and skips unused transparent sprites.
 Version 1.8.1 adds session-only renderer fault diagnostics.
@@ -24,8 +26,10 @@ This app includes third-party material, each part under its own licence:
 
 1. cluster_render_client.js
    Copyright (C) 2026 Robert Nisipeanu. Mozilla Public License 2.0.
-   Unchanged from https://github.com/robertnisipeanu/idrive-apps (native/cluster-render/js),
-   where its source is. This file is subject to the terms of the Mozilla Public License, v. 2.0;
+   From https://github.com/robertnisipeanu/idrive-apps (native/cluster-render/js).
+   Modified in 1.8.4 to forward rendering and retry_in_ms on target events.
+   Modified source is in apps/g22clusters/cluster_render_client.js in the app repository.
+   This file is subject to the terms of the Mozilla Public License, v. 2.0.
    a copy of the MPL is at https://mozilla.org/MPL/2.0/.
 
 2. kit/* (the MGU App Kit)

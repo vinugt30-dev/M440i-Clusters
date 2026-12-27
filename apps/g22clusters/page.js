@@ -274,7 +274,9 @@ function drawPreview(cv, theme, pid, x, y, w, pic, layer) {
  */
 function stateOf(s) {
   if (s.stopAll) return {tone: 'off', label: 'BMW original', detail: 'Stop all is active.'};
-  if (s.quarantine || s.trip || s.failed || s.loadError)
+  if (s.trip || s.quarantine) return {tone:'bad', label:'Display protection active',
+    detail:'Keep BMW original. See Renderer. Do not retry.'};
+  if (s.failed || s.loadError)
     return {tone: 'bad', label: 'Display unavailable',
       detail: 'Check the factory display while parked. See Renderer for details.'};
   if (!s.session)

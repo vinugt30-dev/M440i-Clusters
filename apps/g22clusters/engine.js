@@ -14,8 +14,7 @@
  *     sends only what moved; texts, colours and visibility at most 30 Hz and
  *     only on change;
  *   - drops every layer when the layout is turned off, when data goes
- *     stale, or when the app stops. The factory cluster is untouched
- *     underneath and shows again.
+ *     stale, or when the app stops. Check the factory display after release.
  *
  * Nothing here writes to the vehicle. The client (cluster_render_client.js)
  * replays layers by itself after a reconnect.
@@ -34,7 +33,6 @@ const {
 } = require('./text');
 const { convert } = require('./units');
 const conditions = require('./conditions');
-const { decodeEtc2Rgba } = require('./etc2');
 const SHADERS = require('./shaders');
 const predict = require('./predict');
 
@@ -48,6 +46,23 @@ const ANGLE_EPS = 0.05;
 const SETTLE_MS = 1200;
 /** How long apart a layout's new shaders go to the display (ClusterEngine, stageMs). */
 const STAGE_MS = 250;
+const PIECES_PER_STAGE = 2;
+// Put the digital speed and gear in the first batch where their shaders
+// match. Preserve z and tie-break in authored order. Check the remaining
+// speed and RPM gauges too, including layouts with only an analogue tach.
+function gaugeOrder(piece) {
+  if (piece.visibleWhen || piece.alert) return 4;
+  let rank = 4;
+  for (const d of piece.dynamics) {
+    const signal = d.binding && d.binding.signal;
+    if (d.kind === 'text' && signal === 'vehicle.speed') return 0;
+    if (d.kind === 'gear') rank = Math.min(rank, 1);
+    if (d.kind === 'text' && signal === 'engine.rpm') rank = Math.min(rank, 2);
+    if ((d.kind === 'norm' || d.kind === 'angle') &&
+        (signal === 'vehicle.speed' || signal === 'engine.rpm')) rank = Math.min(rank, 3);
+  }
+  return rank;
+}
 /** A display not even asked to show the layout after this long gets the next stage anyway. */
 const STAGE_IDLE_MS = 3000;
 // A flashing alert's blink: this long shown, this long hidden (the Studio's alertRenderer too).
@@ -272,7 +287,6 @@ class ClusterEngine {
     // takes 1.2 s; cluster-render spreads them only past its burst of 16, more than a theme has.
     this.stageMs = opts.stageMs || 0;
     this.waiting = []; // pieces not made yet: { i, make }, in the order they go
-    this.sent = {}; // the shaders the display has had since its service came up
     this.stagedAt = null; // when the last new shader went, or the display took the first
     this.changedAt = null; // when the layout last changed on the display
     // The display service went away with the layout on it: onLoss(ms since it last changed).
@@ -298,43 +312,54 @@ class ClusterEngine {
     this.messages = 0;
     this.startedAt = this.now();
     this.cr.on('refused', (op, ref, reason) => {
+      // The app releases on refusal. Never start a larger RGBA upload
+      // in response to an ETC2 rejection during teardown.
       this.refused++;
       this.log.warn('cluster-render refused ' + op + ' ' + ref + ': ' + reason);
       this._textRefused(ref);
     });
-    this.cr.on('target', (name, state, holder, reason) => {
+    this.panelRendering = '';
+    this.dcsmDown = false;
+    this.uploadKB = 0;
+    this.cr.on('budget', cap => { this.uploadKB = Number.isFinite(cap) && cap > 0 ? cap : 0; });
+    this.cr.on('disconnected', () => {
+      this.targetState = '';
+      this.panelRendering = '';
+      this.uploadKB = 0;
+      this.rendererStatus = '';
+      this.dcsmDown = false;
+    });
+    this.cr.on('target', (name, state, holder, reason, guideDisabled, disabled, rendering) => {
       if (name !== this.target) return;
       const text = state + (holder ? ' (' + holder + ')' : '') + (reason ? ': ' + reason : '');
       // Each change in the log, so what the cluster did (a speech dialog, a guard, a lock) shows.
       if (text !== this.targetState) this.log.info('target ' + name + ': ' + text);
       const was = this._onDisplay();
       this.targetState = text;
+      this.panelRendering = rendering || '';
       if (!was && this._onDisplay()) {
         this.changedAt = this.now();
         this.stagedAt = this.now();
       }
       if (state === 'unavailable') {
-        this.sent = {};
         if (was && this.shown) {
           this.lost = true;
-          this.onLoss(this.now() - this.changedAt);
+          this.onLoss(this.now() - this.changedAt, reason);
         }
       }
-    });
-    // Another renderer, or the same one started again: what the display has is not known.
-    this.cr.on('disconnected', () => {
-      this.sent = {};
     });
     this.cr.on('layer', (ref, state, reason) => {
       this.layerStates[ref] = state + (reason ? ' ' + reason : '');
       if (state === 'error') {
         this.log.warn('layer ' + ref + ' error: ' + reason);
-        this._etc2Refused(ref, reason);
         this._textRefused(ref);
       }
     });
     this.cr.on('status', (text) => {
-      this.rendererStatus = text;
+      this.rendererStatus = String(text || '');
+      // Only a direct status report can change this flag on a connection.
+      if (/^dcsm: Dcsm2 not available\b/m.test(this.rendererStatus)) this.dcsmDown = true;
+      else if (/^dcsm: Dcsm2 available\b/m.test(this.rendererStatus)) this.dcsmDown = false;
     });
     this.cr.on('hosting', (target, ev) => {
       if (target !== MAP_TARGET || !ev) return;
@@ -350,7 +375,12 @@ class ClusterEngine {
 
   /** Whether the display shows the target. */
   _onDisplay() {
-    return this.targetState.indexOf('shown') === 0;
+    return /^shown(?:$|[ :])/.test(this.targetState);
+  }
+
+  subscriptionReady() {
+    const r = this.panelRendering;
+    return !r || r === 'verified' || r === 'unobservable';
   }
 
   start() {
@@ -556,7 +586,22 @@ class ClusterEngine {
         if (!img.sprite || (img.opacity === 0 && !img.visibleWhen)) return;
         const strip = this.stripY();
         if (typeof strip === 'number' && !img.rotation && img.y >= strip) return;
-        queue.push({ img, pixels: this.loadImage(img), w: img.iw, h: img.ih,
+        // Two equal, block-aligned ETC2 frames are one static image.
+        // Keep the packaged theme immutable, including the colour variants.
+        const sp = img.sprite;
+        let pixels = this.loadImage(img);
+        let h = img.ih;
+        if (img.format === 'etc2rgba' && !img.speedFrom && sp.frames === 2 &&
+            sp.columns === 1 && sp.rows === 2 && sp.cellW === img.iw &&
+            sp.cellH * 2 === h && img.iw % 4 === 0 && sp.cellH % 4 === 0 &&
+            Buffer.isBuffer(pixels) && pixels.length === img.iw * h) {
+          const half = pixels.length / 2;
+          if (pixels.subarray(0, half).equals(pixels.subarray(half))) {
+            pixels = pixels.subarray(0, half);
+            h = sp.cellH;
+          }
+        }
+        queue.push({ img, pixels, w: img.iw, h,
           format: img.format === 'etc2rgba' ? 'etc2rgba' : 'rgba8' });
       });
       this.preload = { fonts, sprites, queue, started: this.now() };
@@ -564,6 +609,10 @@ class ClusterEngine {
     const p = this.preload;
     const elapsed = this.now() - p.started;
     if (elapsed < 0 || elapsed >= 5000) throw new Error('Texture queue timeout');
+    // Spread large atlas writes according to the reported shared budget.
+    // A write may drain locally before the display has processed the frame.
+    if (p.lastBytes && this.uploadKB &&
+        this.now() - p.lastAt < Math.ceil(p.lastBytes * 1000 / (1024 * this.uploadKB))) return false;
     while (p.queue.length && !this.cr.blocked) {
       const item = p.queue.shift();
       const { w, h, format, pixels } = item;
@@ -572,9 +621,11 @@ class ClusterEngine {
       const ref = this._make('asset', { target: this.target, format, w, h, sampling: 'bilinear' });
       if (this.cr.pixels(ref, null, pixels) === false)
         throw new Error('Texture rejected: ' + (item.family || item.img.key));
-      if (item.img) p.sprites.set(item.img, { ref, pixels });
+      p.lastAt = this.now();
+      p.lastBytes = pixels.length;
+      if (item.img) p.sprites.set(item.img, { ref, pixels, h });
       else { p.fonts[item.family] = ref; this.messages++; }
-      if (this.stageMs && p.queue.length) return false;
+      if (this.stageMs && (p.queue.length || this.uploadKB)) return false;
     }
     return !p.queue.length && !this.cr.blocked;
   }
@@ -703,6 +754,7 @@ class ClusterEngine {
       const st = {
         piece,
         ref,
+        requiredGauge: gaugeOrder(piece) < 4,
         text,
         lastStyle: null,
         eased: {},
@@ -742,22 +794,28 @@ class ClusterEngine {
       this._startAnimations(st);
       return st;
     };
-    // With stages, only the pieces whose shader the display has had, and the lowest piece's, are
-    // made now; the others wait for it to show them (_stage).
+    // Bound creation on repeat loads too. A cached shader does not make
+    // allocating all of its layers in one display cycle free.
+    const first = new Set();
     this.waiting = [];
     this.stagedAt = this._onDisplay() ? this.now() : null;
     this.changedAt = this.now();
     if (this.stageMs && theme.pieces.length) {
-      // one that is always drawn, or the display is never asked for the layout
-      const always = theme.pieces.filter((p) => !p.visibleWhen && !p.alert);
-      const lowest = (always.length ? always : theme.pieces).reduce((a, b) => (b.z < a.z ? b : a));
-      this.sent[theme.shaders[lowest.shader]] = true;
+      const order = theme.pieces.map((piece, i) => ({piece, i, rank: gaugeOrder(piece)}))
+        .sort((a, b) => a.rank - b.rank || a.i - b.i);
+      const primary = order.find(w => !w.piece.visibleWhen && !w.piece.alert) || order[0];
+      first.add(primary.piece);
+      for (const w of order) {
+        if (first.size >= PIECES_PER_STAGE) break;
+        if (w.piece.shader === primary.piece.shader) first.add(w.piece);
+      }
     }
     this.pieces = theme.pieces.map((piece, i) => {
-      if (!this.stageMs || this.sent[theme.shaders[piece.shader]]) return make(piece, pal);
+      if (!this.stageMs || first.has(piece)) return make(piece, pal);
       this.waiting.push({ i, piece, make });
       return { piece, ref: 0, anims: [], visible: true };
     });
+    this.waiting.sort((a, b) => gaugeOrder(a.piece) - gaugeOrder(b.piece) || a.i - b.i);
     // image layers: baked by the compiler at exactly their layer size
     // Colour selection rebuilds the layout. Skip the unused, transparent
     // sprite atlas instead of uploading two instrument faces on every start.
@@ -767,7 +825,14 @@ class ClusterEngine {
       let pixels = null;
       try {
         const prepared = this.preload.sprites.get(img);
-        if (prepared) st.asset = prepared.ref;
+        if (prepared) {
+          st.asset = prepared.ref;
+          if (prepared.h !== img.ih) {
+            st.img = img = Object.assign({}, img, { ih: prepared.h,
+              sprite: Object.assign({}, img.sprite, { rows: 1, frames: 1,
+                durations: img.sprite.durations.slice(0, 1) }) });
+          }
+        }
         pixels = prepared ? prepared.pixels : this.loadImage(img);
       } catch (e) {
         this.log.warn('image ' + img.key + ': ' + e);
@@ -782,7 +847,6 @@ class ClusterEngine {
       if (shownH === 0) return st;
       if (img.sprite) {
         st.shownH = shownH;
-        st.pixels = pixels;
         this._makeSprite(st, img.format === 'etc2rgba' ? 'etc2rgba' : 'rgba8', pixels);
         return st;
       }
@@ -822,14 +886,20 @@ class ClusterEngine {
     // Under a layout cut at the bottom strip, a black band hides the factory dials' lower edges
     // (BAND), when the layout leaves a layer for it.
     if (this.view) {
-      const v = this.view;
-      this.band = this._make('effect', {
-        target, klass: 'content', z: 0, x: 0, y: v.top, w: 1920, h: v.h,
-        visible: 1, fs: panelView.margins,
-      }, true);
-      this.cr.uniform(this.band, 'u_size', [1920, v.h]);
-      this.cr.uniform(this.band, 'u_inner', v.inner);
-      this.cr.uniform(this.band, 'u_window', panelView.windowBounds);
+      const edges = panelView.margins(this.view);
+      if (this.pieces.length + this.images.length + edges.length > LAYERS_PER_CLIENT)
+        throw new Error('Panel layer limit');
+      const black = Buffer.alloc(8 * 8 * 4);
+      for (let i = 3; i < black.length; i += 4) black[i] = 255;
+      edges.forEach((rect, index) => {
+        const opts = Object.assign({ target, klass: 'content', z: 0,
+          iw: 8, ih: 8, visible: 1 }, rect);
+        const ref = this._make('image', opts, true);
+        const key = 'edge ' + index;
+        if (this.cr.pixels(ref, null, black) === false) throw new Error('Image rejected: ' + key);
+        this.images.push({ ref, img: { key }, visible: true });
+        this.messages++;
+      });
     } else if (typeof strip === 'number' && this.pieces.length + this.images.length < LAYERS_PER_CLIENT) {
       const ref = this._make('effect', {
         target,
@@ -864,7 +934,9 @@ class ClusterEngine {
 
   /** The pieces of one more shader, once the display has shown the ones before for stageMs. */
   _stage(now) {
-    if (!this.waiting.length) return;
+    if (!this.waiting.length || this.cr.blocked) return;
+    // A mapped slot may still be checking its scene subscription.
+    if (this._onDisplay() && !this.subscriptionReady()) return;
     if (!this._onDisplay()) {
       // nothing made so far draws (hidden, or below the strip), or the renderer names no state
       const idle = this.targetState === '' || this.targetState.indexOf('idle') === 0;
@@ -875,15 +947,25 @@ class ClusterEngine {
     const shaders = this.theme.shaders;
     const fs = shaders[this.waiting[0].piece.shader];
     const pal = this.palette();
-    const next = this.waiting.filter((w) => shaders[w.piece.shader] === fs);
-    this.waiting = this.waiting.filter((w) => shaders[w.piece.shader] !== fs);
-    this.sent[fs] = true;
+    const next = this.waiting.filter(w => shaders[w.piece.shader] === fs).slice(0, PIECES_PER_STAGE);
+    this.waiting = this.waiting.filter(w => next.indexOf(w) < 0);
     this.stagedAt = now;
     this.changedAt = now;
     next.forEach((w) => {
-      this.pieces[w.i] = w.make(w.piece, pal);
+      // The normal teardown owns only completed pieces. Roll back any
+      // renderer objects allocated before a failing make() returned.
+      this._made = [];
+      try {
+        this.pieces[w.i] = w.make(w.piece, pal);
+      } catch (err) {
+        this.loadFault = 'Could not build ' + w.piece.key;
+        this._made.reverse().forEach(ref => this.cr.drop(ref));
+        throw err;
+      } finally {
+        this._made = null;
+      }
     });
-    this._update(true);
+    this._update(true, next.map(w => this.pieces[w.i]));
     if (this.waiting.length) return;
     this.log.info('layout complete');
     if (this.sweep()) this._sweep();
@@ -1172,24 +1254,7 @@ class ClusterEngine {
     st.speed = img.speedFrom ? img.speedFrom.slow : 1;
     st.played = 0; // time into the loop, in the compiled durations, when this run started
     st.startedAt = this.now();
-    st.anim = this._playSprite(st, 1, 0);
-  }
-
-  /**
-   * The renderer refused an animation's ETC2 texture (its layer is in error, PROTOCOL.md): the
-   * animation is made again from the same atlas decoded to RGBA8, which every renderer takes.
-   */
-  _etc2Refused(ref, reason) {
-    if (!/etc2rgba texture/.test(reason || '')) return;
-    const st = this.images.find((s) => s.ref === ref && s.format === 'etc2rgba');
-    if (!st) return;
-    this.log.warn('animation ' + st.img.key + ': ETC2 refused, sent again as RGBA');
-    this.cr.drop(st.ref);
-    this.cr.drop(st.asset);
-    st.ref = 0;
-    st.asset = 0;
-    this._makeSprite(st, 'rgba8', decodeEtc2Rgba(st.pixels, st.img.iw, st.img.ih));
-    st.pixels = null;
+    st.anim = sp.frames === 1 ? 0 : this._playSprite(st, 1, 0);
   }
 
   /**
@@ -1241,7 +1306,7 @@ class ClusterEngine {
     st.anim = this._playSprite(st, speed / sf.slow, frame);
   }
 
-  _update(force) {
+  _update(force, added) {
     const now = this.now();
     const pal = this.palette();
     const textsNow = force || this.tickCount % TEXT_DIVIDER === 0;
@@ -1271,7 +1336,8 @@ class ClusterEngine {
       const a = this.alertNow;
       this.alertShown = a ? (a.flash ? Math.floor(now / ALERT_FLASH_MS) % 2 === 0 : true) : false;
     }
-    this.pieces.forEach((st) => {
+    // Stage only the new uniforms here. The normal tick updates all layers.
+    (added || this.pieces).forEach((st) => {
       if (!st.ref) return;
       const piece = st.piece;
       if (piece.alert) {
