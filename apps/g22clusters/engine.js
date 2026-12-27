@@ -1,12 +1,10 @@
+// M440i Clusters native panel changes, 2026-12-27. GPL-3.0-or-later.
 'use strict';
 /**
  * engine.js - draws a compiled idv7lol theme on the instrument cluster.
  *
- * A compiled theme (theme_<id>.js, produced by the idv7lol theme compiler)
- * is a list of pieces; each piece is one cluster-render effect layer with a
- * GLSL ES 1.00 fragment shader, static uniforms, palette colours and
- * "dynamics" that tell this engine how a vehicle signal drives a uniform or
- * a text. The engine:
+ * Bundled drawings use effect layers for gauges and sprites, native renderer
+ * text for readouts and one optional image for the shift lights. The engine:
  *
  *   - makes the layers (and the SDF font atlas asset) when the layout is
  *     wanted: the user turned it on AND car data is live;
@@ -19,10 +17,9 @@
  * Nothing here writes to the vehicle. The client (cluster_render_client.js)
  * replays layers by itself after a reconnect.
  */
-const shift = require('./shift');
+const panel = require('./panel_native');
 const panelView = require('./viewport');
 const {
-  layoutLine,
   formatNumber,
   formatDash,
   formatClock,
@@ -47,9 +44,8 @@ const SETTLE_MS = 1200;
 /** How long apart a layout's new shaders go to the display (ClusterEngine, stageMs). */
 const STAGE_MS = 250;
 const PIECES_PER_STAGE = 2;
-// Put the digital speed and gear in the first batch where their shaders
-// match. Preserve z and tie-break in authored order. Check the remaining
-// speed and RPM gauges too, including layouts with only an analogue tach.
+// Reserve the first two drawing slots for speed and the face. Gear and
+// RPM follow. The authored z values are independent of creation order.
 function gaugeOrder(piece) {
   if (piece.visibleWhen || piece.alert) return 4;
   let rank = 4;
@@ -217,12 +213,7 @@ function ease(name, t) {
   }
 }
 
-/**
- * Whether a piece of the text shader can be a text layer of the renderer instead (cluster-render
- * PROTOCOL.md "Text"): such a layer draws one line in one colour and one size and takes no
- * uniform, so a line with a unit or a label in a second colour or size, a glow or an animation
- * of its own stays an effect layer.
- */
+// Bundled labels are single native runs or a value and its scaled unit.
 function plainLine(piece) {
   if (piece.shader !== 'text' || piece.texture || piece.usesTime || piece.colors.u_glow)
     return false;
@@ -231,7 +222,7 @@ function plainLine(piece) {
     if (d.kind === 'zone-color') return d.uniform === 'u_color';
     if (d.kind === 'clock' || d.kind === 'gear' || d.kind === 'mode-text') return true;
     return (
-      d.kind === 'text' && !d.secondary && String(d.template || '').indexOf(SECONDARY_START) < 0
+      d.kind === 'text' && (!d.secondary || piece.run) && String(d.template || '').indexOf(SECONDARY_START) < 0
     );
   });
 }
@@ -265,10 +256,6 @@ class ClusterEngine {
     this.stripY = opts.stripY || (() => null);
     // whether a theme's map window may show the map (a setting)
     this.mapOn = opts.map || (() => true);
-    // whether plain lines of text are the renderer's text layers where it has them (a setting)
-    this.textLayers = opts.textLayers || (() => false);
-    this.textMode = false; // this build made text layers
-    this.textFailed = false; // the renderer refused one: effect layers from then on
     this.fontRefs = {}; // the fonts of the renderer's text layers, by family
     this.mapHost = ''; // the host asked of the renderer, as JSON, or ''
     this.mapLive = false; // the renderer says the map is drawn in the window
@@ -286,7 +273,9 @@ class ClusterEngine {
     // once. The KOMBI compiles each new one inside its render loop and restarts when one pass of it
     // takes 1.2 s; cluster-render spreads them only past its burst of 16, more than a theme has.
     this.stageMs = opts.stageMs || 0;
-    this.waiting = []; // pieces not made yet: { i, make }, in the order they go
+    this.verifiedStages = opts.verifiedStages || (() => false);
+    this.stageReady = opts.stageReady || (() => true);
+    this.waiting = []; // pending gauge, artwork and margin jobs in creation order
     this.stagedAt = null; // when the last new shader went, or the display took the first
     this.changedAt = null; // when the layout last changed on the display
     // The display service went away with the layout on it: onLoss(ms since it last changed).
@@ -316,7 +305,6 @@ class ClusterEngine {
       // in response to an ETC2 rejection during teardown.
       this.refused++;
       this.log.warn('cluster-render refused ' + op + ' ' + ref + ': ' + reason);
-      this._textRefused(ref);
     });
     this.panelRendering = '';
     this.dcsmDown = false;
@@ -352,7 +340,6 @@ class ClusterEngine {
       this.layerStates[ref] = state + (reason ? ' ' + reason : '');
       if (state === 'error') {
         this.log.warn('layer ' + ref + ' error: ' + reason);
-        this._textRefused(ref);
       }
     });
     this.cr.on('status', (text) => {
@@ -571,6 +558,7 @@ class ClusterEngine {
   // Preload only non-drawing assets. Socket drain is a transport signal.
   // LiveSession still requires the panel and individual image acknowledgements.
   _prepare() {
+    if (!this.cr.ready || !this.cr.texts) throw Error('Native text unavailable');
     if (!this.preload) {
       const fonts = Object.create(null);
       const sprites = new Map();
@@ -657,7 +645,7 @@ class ClusterEngine {
       this._build();
       this.shown = true;
     } catch (e) {
-      this.loadFault = e && /^Texture queue timeout$|^(Missing font|Invalid texture|Texture rejected|Missing image data|Image rejected): /.test(e.message) ?
+      this.loadFault = e && /^Native text unavailable$|^Texture queue timeout$|^(Missing font|Invalid texture|Texture rejected|Missing image data|Image rejected|Font rejected|Text rejected): /.test(e.message) ?
         e.message : 'Layout preparation failed';
       this.log.warn('layout failed, the factory cluster stays: ' + ((e && e.stack) || e));
       this._made.reverse().forEach((ref) => this.cr.drop(ref));
@@ -666,6 +654,7 @@ class ClusterEngine {
       this.pieces = [];
       this.images = [];
       this.assets = {};
+      this.fontRefs = {};
       this.failed = this.theme;
     }
     this.preload = null;
@@ -684,26 +673,23 @@ class ClusterEngine {
 
   _build() {
     this.view = this.viewport ? this.viewport() : null;
-    const theme = this.theme;
+    const theme = Object.assign({}, this.theme, {
+      pieces: panel.plan(this.theme.pieces, this.shiftSettings, this.theme.shaders),
+    });
     const pal = this.palette();
     this.lastPalette = this.paletteId();
     const target = this.target;
     this.assets = this.preload.fonts;
-    // Plain lines as the renderer's text layers, drawn from the same atlas as a font: the string
-    // goes once a change and the service lays it out, where an effect layer looks every pixel up
-    // in 32 glyphs. Only when the setting asks and the service says it takes them.
-    this.textMode = this._textWanted();
+    // Require native glyph support. A refused font or run aborts the build.
     this.fontRefs = {};
-    if (this.textMode)
-      Object.keys(this.assets).forEach((fam) => {
-        const m = this.fonts[fam].metrics;
-        const ref = m.spread > 0 ? this.cr.font(this.assets[fam], fontTable(m)) : 0;
-        if (ref) {
-          if (this._made) this._made.push(ref);
-          this.fontRefs[fam] = ref;
-          this.messages++;
-        } else this.log.warn('font refused: texts stay effect layers');
-      });
+    Object.keys(this.assets).forEach((fam) => {
+      const m = this.fonts[fam].metrics;
+      const ref = m.spread > 0 ? this.cr.font(this.assets[fam], fontTable(m)) : 0;
+      if (!ref) throw Error('Font rejected: ' + fam);
+      if (this._made) this._made.push(ref);
+      this.fontRefs[fam] = ref;
+      this.messages++;
+    });
     // A layer reaching below the strip is cut short there: its height on the screen, 0 when it
     // is all below, or null when it stays whole (above the strip, the strip covered, or turned).
     const strip = this.stripY();
@@ -737,7 +723,9 @@ class ClusterEngine {
       let text = false;
       const family = this._family(piece);
       const fontRef = family && this.fontRefs[family];
-      if (shownH !== 0 && fontRef && plainLine(piece)) {
+      if (piece.shader === 'text') {
+        if (!fontRef || !plainLine(piece) || shownH !== null)
+          throw Error('Text rejected: ' + piece.key);
         // the line's height stays the piece's when the strip cuts the layer short
         const line = Object.assign({}, opts, {
           font: fontRef,
@@ -748,20 +736,25 @@ class ClusterEngine {
         });
         delete line.fs;
         ref = this._make('text', line);
-        text = !!ref;
-      }
-      if (!text && shownH !== 0) ref = this._make('effect', opts);
+        if (!ref) throw Error('Text rejected: ' + piece.key);
+        text = true;
+      } else if (piece.stripRed) {
+        if (shownH !== null) throw Error('Clipped shift strip');
+        delete opts.fs;
+        ref = this._make('image', Object.assign(opts, {iw:panel.IW, ih:panel.IH,
+          fps:30, sampling:'bilinear'}));
+      } else if (shownH !== 0) ref = this._make('effect', opts);
       const st = {
         piece,
         ref,
-        requiredGauge: gaugeOrder(piece) < 4,
+        requiredGauge: gaugeOrder(piece) < 4 || !!piece.stripRed,
+        box: text ? (this.view ? this.view.project(opts) : opts) : null,
         text,
         lastStyle: null,
         eased: {},
         lastText: null,
         lastColor: {},
         visible: true,
-        flashAnim: 0,
         anims: [],
         colorAnimBase: {},
       };
@@ -770,7 +763,7 @@ class ClusterEngine {
         return st;
       }
       this.messages++;
-      if (text) return st; // a text layer takes no uniform: its colour went with it
+      if (text || piece.stripRed) return st;
       this.cr.uniform(ref, 'u_size', [piece.w, piece.h]);
       if (shownH !== null)
         this.cr.uniform(ref, 'u_keep', [Math.round((shownH / piece.h) * 1e6) / 1e6]);
@@ -805,10 +798,6 @@ class ClusterEngine {
         .sort((a, b) => a.rank - b.rank || a.i - b.i);
       const primary = order.find(w => !w.piece.visibleWhen && !w.piece.alert) || order[0];
       first.add(primary.piece);
-      for (const w of order) {
-        if (first.size >= PIECES_PER_STAGE) break;
-        if (w.piece.shader === primary.piece.shader) first.add(w.piece);
-      }
     }
     this.pieces = theme.pieces.map((piece, i) => {
       if (!this.stageMs || first.has(piece)) return make(piece, pal);
@@ -816,7 +805,20 @@ class ClusterEngine {
       return { piece, ref: 0, anims: [], visible: true };
     });
     this.waiting.sort((a, b) => gaugeOrder(a.piece) - gaugeOrder(b.piece) || a.i - b.i);
-    // image layers: baked by the compiler at exactly their layer size
+    // Preloaded assets stay owned by their image until teardown, even if a
+    // cancellation occurs before the image reaches the front of the queue.
+    let faceStarted = false;
+    const schedule = (st, draw) => {
+      const img = st.img;
+      const face = !faceStarted && img.sprite && !img.visibleWhen && img.opacity !== 0;
+      const createImage = () => {
+        if (img.visibleWhen) st.visible = conditions.evaluate(img.visibleWhen, this.signals, this.now());
+        draw();
+      };
+      if (face) faceStarted = true;
+      if (face || !this.stageMs) createImage();
+      else this.waiting.push({image:st, createImage});
+    };
     // Colour selection rebuilds the layout. Skip the unused, transparent
     // sprite atlas instead of uploading two instrument faces on every start.
     this.images = (theme.images || []).filter(img =>
@@ -847,7 +849,7 @@ class ClusterEngine {
       if (shownH === 0) return st;
       if (img.sprite) {
         st.shownH = shownH;
-        this._makeSprite(st, img.format === 'etc2rgba' ? 'etc2rgba' : 'rgba8', pixels);
+        schedule(st, () => this._makeSprite(st, img.format === 'etc2rgba' ? 'etc2rgba' : 'rgba8', pixels));
         return st;
       }
       if (shownH !== null) {
@@ -874,13 +876,12 @@ class ClusterEngine {
         opts.px = img.pivotX;
         opts.py = img.pivotY;
       }
-      st.ref = this._make('image', opts);
-      if (st.ref) {
+      schedule(st, () => {
+        opts.visible = st.visible ? 1 : 0;
+        st.ref = this._make('image', opts);
         if (this.cr.pixels(st.ref, null, pixels) === false) throw new Error('Image rejected: ' + img.key);
         this.messages++;
-      } else {
-        this.log.warn('image layer refused: ' + img.key);
-      }
+      });
       return st;
     });
     // Under a layout cut at the bottom strip, a black band hides the factory dials' lower edges
@@ -894,11 +895,14 @@ class ClusterEngine {
       edges.forEach((rect, index) => {
         const opts = Object.assign({ target, klass: 'content', z: 0,
           iw: 8, ih: 8, visible: 1 }, rect);
-        const ref = this._make('image', opts, true);
         const key = 'edge ' + index;
-        if (this.cr.pixels(ref, null, black) === false) throw new Error('Image rejected: ' + key);
-        this.images.push({ ref, img: { key }, visible: true });
-        this.messages++;
+        const st = {ref:0, img:{key}, visible:true};
+        this.images.push(st);
+        schedule(st, () => {
+          st.ref = this._make('image', opts, true);
+          if (this.cr.pixels(st.ref, null, black) === false) throw new Error('Image rejected: ' + key);
+          this.messages++;
+        });
       });
     } else if (typeof strip === 'number' && this.pieces.length + this.images.length < LAYERS_PER_CLIENT) {
       const ref = this._make('effect', {
@@ -924,7 +928,7 @@ class ClusterEngine {
     this._mapSync();
     this.log.info(
       'layout up: ' +
-        (this.pieces.filter((p) => p.ref).length + this.waiting.length) +
+        (this.pieces.length + this.images.length) +
         ' layers, palette ' +
         this.lastPalette +
         (this.waiting.length ? ', ' + this.waiting.length + ' of them in stages' : '') +
@@ -932,11 +936,13 @@ class ClusterEngine {
     );
   }
 
-  /** The pieces of one more shader, once the display has shown the ones before for stageMs. */
+  /** Advance only after the required gauges and images already sent are confirmed. */
   _stage(now) {
     if (!this.waiting.length || this.cr.blocked) return;
+    // During a reviewed check there is no idle or unobservable fallback.
+    if (this.verifiedStages() && (!this._onDisplay() || this.panelRendering !== 'verified')) return;
     // A mapped slot may still be checking its scene subscription.
-    if (this._onDisplay() && !this.subscriptionReady()) return;
+    if ((this._onDisplay() && !this.subscriptionReady()) || !this.stageReady(this)) return;
     if (!this._onDisplay()) {
       // nothing made so far draws (hidden, or below the strip), or the renderer names no state
       const idle = this.targetState === '' || this.targetState.indexOf('idle') === 0;
@@ -945,27 +951,37 @@ class ClusterEngine {
     if (this.stagedAt === null) this.stagedAt = now - this.stageMs;
     if (now - this.stagedAt < this.stageMs) return;
     const shaders = this.theme.shaders;
-    const fs = shaders[this.waiting[0].piece.shader];
+    const head = this.waiting[0];
     const pal = this.palette();
-    const next = this.waiting.filter(w => shaders[w.piece.shader] === fs).slice(0, PIECES_PER_STAGE);
-    this.waiting = this.waiting.filter(w => next.indexOf(w) < 0);
+    const group = head.createImage ? this.waiting.filter(w => w.createImage)
+      : this.waiting.filter(w => !w.createImage && shaders[w.piece.shader] === shaders[head.piece.shader]);
+    const added = [];
     this.stagedAt = now;
     this.changedAt = now;
-    next.forEach((w) => {
-      // The normal teardown owns only completed pieces. Roll back any
-      // renderer objects allocated before a failing make() returned.
+    for (const w of group.slice(0, PIECES_PER_STAGE)) {
+      if (this.cr.blocked) break;
+      const priorAsset = w.image && w.image.asset;
       this._made = [];
       try {
-        this.pieces[w.i] = w.make(w.piece, pal);
+        if (w.createImage) w.createImage();
+        else {
+          this.pieces[w.i] = w.make(w.piece, pal);
+          added.push(this.pieces[w.i]);
+        }
+        this.waiting.splice(this.waiting.indexOf(w), 1);
       } catch (err) {
-        this.loadFault = 'Could not build ' + w.piece.key;
+        this.loadFault = 'Could not build ' + (w.image ? w.image.img.key : w.piece.key);
         this._made.reverse().forEach(ref => this.cr.drop(ref));
+        if (w.image) {
+          w.image.ref = 0;
+          w.image.asset = priorAsset;
+        }
         throw err;
       } finally {
         this._made = null;
       }
-    });
-    this._update(true, next.map(w => this.pieces[w.i]));
+    }
+    this._update(true, added);
     if (this.waiting.length) return;
     this.log.info('layout complete');
     if (this.sweep()) this._sweep();
@@ -1006,10 +1022,15 @@ class ClusterEngine {
   _sendColors(st, pal) {
     const piece = st.piece;
     if (!st.ref) return;
+    if (piece.stripRed) {
+      st.frames = null;
+      st.lastStep = null;
+      return;
+    }
     if (st.text) {
       // its one colour, unless a zone or the gear's manual colour set another
       if (st.lastColor.u_color === undefined)
-        this.cr.textStyle(st.ref, { color: resolveColor(piece.colors.u_color, pal).map(r3) });
+        this._textStyle(st, { color: resolveColor(piece.colors.u_color, pal).map(r3) });
       return;
     }
     Object.keys(piece.colors).forEach((name) => {
@@ -1142,29 +1163,22 @@ class ClusterEngine {
     if (want !== this.shown || this.preload) this.setShown(want);
     if (!this.shown) return;
     try {
+      if (!this.cr.ready || !this.cr.texts) throw Error('Native text unavailable');
       this._stage(now);
+      const pid = this.paletteId();
+      if (pid !== this.lastPalette) {
+        this.lastPalette = pid;
+        this.recolour();
+      }
+      this._update(false);
+      if (this.tickCount % MAP_SYNC_TICKS === 0) this._mapSync();
     } catch (e) {
-      this.log.warn('layout failed, the factory cluster shows: ' + ((e && e.stack) || e));
-      this.setShown(false);
       this.failed = this.theme;
-      return;
+      this.loadFault = this.loadFault || (e && e.message) || 'Layout update failed';
+      this.setShown(false);
+      if (this.onTickError) this.onTickError();
+      this.log.warn('layout released: ' + ((e && e.stack) || e));
     }
-    // Text layers came or went (the setting, a renderer that connected after the layout went up,
-    // another renderer after a reconnect, a refusal): the layout is made again the other way.
-    if (this.cr.ready && this._textWanted() !== this.textMode) {
-      this.log.info(
-        'texts: ' + (this.textMode ? 'effect layers again' : "the renderer's text layers"),
-      );
-      this._swap(this.theme, null);
-      if (!this.shown) return;
-    }
-    const pid = this.paletteId();
-    if (pid !== this.lastPalette) {
-      this.lastPalette = pid;
-      this.recolour();
-    }
-    this._update(false);
-    if (this.tickCount % MAP_SYNC_TICKS === 0) this._mapSync();
   }
 
   /**
@@ -1522,61 +1536,34 @@ class ClusterEngine {
     return fam ? this.fonts[fam].metrics : null;
   }
 
-  /** Text layers are asked for and the connected renderer takes them. */
-  _textWanted() {
-    return !this.textFailed && !!this.textLayers() && !!this.cr.ready && !!this.cr.texts;
+  _textStyle(st, style) {
+    if (!this.cr.textStyle(st.ref, style)) throw Error('Style rejected: ' + st.piece.key);
   }
 
-  /** The renderer refused a font or a text layer, or could not draw one: effect layers again. */
-  _textRefused(ref) {
-    if (this.textFailed || !this.textMode) return;
-    const font = Object.keys(this.fontRefs).some((fam) => this.fontRefs[fam] === ref);
-    if (!font && !this.pieces.some((p) => p.text && p.ref === ref)) return;
-    this.textFailed = true;
-    this.log.warn('text layers refused by the renderer: texts go back to effect layers');
-  }
-
-  /** A text layer's string and how it sits in its rect, sent when they change. */
-  _sendTextLayer(st, parts, align, tracking, force) {
-    const m = this._metrics(st.piece);
-    if (!m) return;
-    const h = st.piece.h;
-    const line = textLine(parts.map((p) => p.text).join(''), m, st.piece.w / h, tracking);
+  _sendLine(st, parts, align, tracking, force) {
+    if (!st.text) throw Error('Missing native text: ' + st.piece.key);
+    const key = parts.map(p => p.text).join('\u0000');
+    if (!force && st.lastInput === key) return;
+    const line = panel.line(st.piece, st.box, this._metrics(st.piece), parts, tracking);
     const al = align === 0 ? 'left' : align === 1 ? 'right' : 'center';
-    const spacing = Math.round(line.spacing * h * 100) / 100;
-    const style = al + ' ' + spacing;
+    const rect = [line.x,line.y,line.w,line.h].join(' ');
+    if (st.piece.run && rect !== st.rect) {
+      this.cr.set(st.ref, {x:line.x,y:line.y,w:line.w,h:line.h});
+      st.rect = rect;
+      this.messages++;
+    }
+    const style = [al,line.spacing,line.h].join(' ');
     if (force || style !== st.lastStyle) {
+      this._textStyle(st, {align:al,spacing:line.spacing,size:line.h});
       st.lastStyle = style;
-      this.cr.textStyle(st.ref, { align: al, spacing });
       this.messages++;
     }
     if (force || line.text !== st.lastText) {
+      if (!this.cr.setText(st.ref,line.text)) throw Error('Text rejected: ' + st.piece.key);
       st.lastText = line.text;
-      this.cr.setText(st.ref, line.text);
       this.messages++;
     }
-  }
-
-  _sendLine(st, parts, align, tracking, scale2, force, spread) {
-    if (st.text) return this._sendTextLayer(st, parts, align, tracking, force);
-    const m = this._metrics(st.piece);
-    if (!m) return;
-    const line = layoutLine(
-      parts,
-      m,
-      st.piece.w / st.piece.h,
-      align,
-      tracking,
-      scale2 || 1,
-      false,
-      spread,
-    );
-    const key = JSON.stringify([line.codes, line.centres]);
-    if (!force && key === st.lastText) return;
-    st.lastText = key;
-    this.cr.uniform(st.ref, 'u_text', line.codes, { type: 'vec4' });
-    this.cr.uniform(st.ref, 'u_x', line.centres, { type: 'vec4' });
-    this.messages += 2;
+    st.lastInput = key;
   }
 
   _setColor(st, name, color, pal, force) {
@@ -1584,7 +1571,7 @@ class ClusterEngine {
     const key = rgba.map(r3).join(',');
     if (!force && st.lastColor[name] === key) return;
     st.lastColor[name] = key;
-    if (st.text) this.cr.textStyle(st.ref, { color: rgba.map(r3) });
+    if (st.text) this._textStyle(st, { color: rgba.map(r3) });
     else this.cr.uniform(st.ref, name, vec(rgba));
     this.messages++;
   }
@@ -1665,16 +1652,7 @@ class ClusterEngine {
     }
     if (last < template.length) parts.push({ text: template.slice(last) });
     if (d.secondary && d.secondary.text) parts.push({ text: d.secondary.text, secondary: true });
-    this._sendLine(
-      st,
-      parts,
-      d.align,
-      d.tracking,
-      // the size the shader draws the second colour's glyphs at, with a unit or with only a label
-      d.secondary ? d.secondary.scale : (st.piece.statics.u_scale2 || [1])[0],
-      force,
-      d.spread,
-    );
+    this._sendLine(st, parts, d.align, d.tracking, force);
     if (d.zones && d.zones.length) {
       let color = st.piece.colors.u_color;
       if (value !== undefined)
@@ -1701,7 +1679,7 @@ class ClusterEngine {
       showSuffix: d.showSuffix,
       colon,
     });
-    this._sendLine(st, [{ text }], d.align, 0, 1, force);
+    this._sendLine(st, [{ text }], d.align, 0, force);
   }
 
   _gear(st, d, pal, now, force) {
@@ -1713,7 +1691,7 @@ class ClusterEngine {
     this._setVisible(st, true);
     let gear = r.text;
     if (d.mapping && d.mapping[gear]) gear = d.mapping[gear];
-    this._sendLine(st, [{ text: gear }], 0.5, 0, 1, force);
+    this._sendLine(st, [{ text: gear }], 0.5, 0, force);
     const mode = this.signals.get(d.modeSignal);
     const manual = d.manualColor && mode && mode.valid && String(mode.value) === 'M';
     this._setColor(st, 'u_color', manual ? d.manualColor : st.piece.colors.u_color, pal, force);
@@ -1723,7 +1701,7 @@ class ClusterEngine {
     const mode = this.signals.get(d.modeSignal);
     const text =
       mode && mode.valid && now - mode.at <= conditions.STALE_MS ? String(mode.value) : '';
-    this._sendLine(st, [{ text }], 0.5, 0, 1, force);
+    this._sendLine(st, [{ text }], 0.5, 0, force);
   }
 
   _telltale(st, d, pal, now, force) {
@@ -1744,31 +1722,23 @@ class ClusterEngine {
   }
 
   _shiftlights(st, d, now, force) {
-    if (this.shiftSettings) d = shift.adjust(d, st.piece.key, this.shiftSettings, this.signals, now);
-    const v = this._value(d.binding, now);
-    let lit = 0;
-    if (v !== null && d.to > d.from && v >= d.from)
-      lit = Math.max(0, Math.min(d.count, Math.ceil(((v - d.from) / (d.to - d.from)) * d.count)));
-    if (force || st.lastLit !== lit) {
-      st.lastLit = lit;
-      this.cr.uniform(st.ref, 'u_lit', [lit]);
+    const step = panel.level(st.piece, this.shiftSettings, this.signals, now, this._value(d.binding, now));
+    // Coalesce intermediate steps. Never defer a clear or crossing the solid cue.
+    if (step === st.lastStep) return;
+    if (!force && step > 0 && step < 9 && st.lastStep !== 9 &&
+        now >= st.sentAt && now - st.sentAt < 100) return;
+    const frames = st.frames || (st.frames = []);
+    if (!frames[step]) {
+      const pal = this.palette();
+      frames[step] = panel.pixels(st.piece, step, c => resolveColor(c,pal));
+    }
+    const update = panel.changes(frames[st.lastStep], frames[step]);
+    if (update) {
+      if (!this.cr.pixels(st.ref,update.rects,update.bytes)) throw Error('Shift strip rejected');
       this.messages++;
     }
-    const flashing = d.flashAbove > 0 && v !== null && v >= d.flashAbove;
-    if (flashing && !st.flashAnim) {
-      const half = Math.round(500 / (d.flashRateHz || 6));
-      st.flashAnim = this.cr.animate(st.ref, {
-        property: 'uniform',
-        name: 'u_flash',
-        keys: '0:1 ' + half + ':-1 ' + half * 2 + ':1',
-        loop: true,
-        interp: 'step',
-      });
-    } else if (!flashing && st.flashAnim) {
-      this.cr.stop(st.ref, st.flashAnim);
-      st.flashAnim = 0;
-      this.cr.uniform(st.ref, 'u_flash', [0]);
-    }
+    st.sentAt = now;
+    st.lastStep = step;
   }
 
   /* ----- colour animation clips (runtime side, 30 Hz) ----- */

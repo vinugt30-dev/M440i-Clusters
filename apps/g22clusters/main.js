@@ -1,4 +1,4 @@
-// M440i Clusters changes, 2026-12-26. Based on idv7lol 0.2.38. GPL-3.0-or-later.
+// M440i Clusters changes, 2026-12-27. Based on idv7lol 0.2.38. GPL-3.0-or-later.
 'use strict';
 /**
  * idv7lol - your own layout on the whole instrument cluster of a BMW iDrive 7 (MGU) car.
@@ -22,6 +22,7 @@ const { ClusterEngine, STRIP_Y, SETTLE_MS, STAGE_MS } = require('./engine');
 const { LiveSession } = require('./live_session');
 const { ParkCheck } = require('./park_check');
 const { DisplayGuard } = require('./display_guard');
+const bench = require('./bench_panel');
 const { startVehicle } = require('./vehicle');
 const tz = require('./tz');
 const index = require('./themes_index');
@@ -97,6 +98,8 @@ async function runClusters(ctx) {
       'M440i Clusters ' + version + ' starting; themes: ' + index.themes.map((t) => t.id).join(', '),
     );
 
+    // Read the protection record before any migration can rewrite preferences.
+    const guard = new DisplayGuard(settings, ctx.dataDir || process.cwd());
     // Never import a 1.6.0 display preference as startup consent.
     if (settings.get('show') === 'on') settings.set('show', 'off');
     // Older profiles could have a speed preset labelled in miles.
@@ -104,14 +107,15 @@ async function runClusters(ctx) {
       settings.set('units', 'custom');
     const saved = () => settings.get('_restoreLayout') || '';
     const remember = (key) => {
+      if (guard.trip()) key = '';
       if (saved() !== key) settings.set('_restoreLayout', key);
     };
     // A successful start on an older renderer path cannot arm this one.
     // Do not erase a recorded display loss during this one-time migration.
-    if (settings.get('_panel184') !== 1) {
+    if (settings.get('_panel185') !== 1) {
       remember('');
       if (settings.get('startWithCar') === 'on') settings.set('startWithCar', 'off');
-      settings.set('_panel184', 1);
+      settings.set('_panel185', 1);
     }
     const boot = Date.now();
     let restoreKey = '';
@@ -119,8 +123,10 @@ async function runClusters(ctx) {
     let layoutNote = '';
     let engine;
     const session = new LiveSession((why) => endDisplay(why));
+    session.onInvalid = () => { if (guard.pending) guard.cancel(); };
     const showing = () => session.active();
     const endDisplay = (reason) => {
+      guard.cancel();
       pending = '';
       if (!session.active() && !(engine && engine.shown)) return;
       session.reset();
@@ -138,7 +144,7 @@ async function runClusters(ctx) {
     const parkCheck = new ParkCheck((why) => {
       // An initial provider can still be starting. Only a clear departure
       // cancels a pending boot. A running session loses permission immediately.
-      if (session.active() || parkCheck.departed) endDisplay(why);
+      if (guard.pending || session.active() || parkCheck.departed) endDisplay(why);
     }, session);
     if (ctx.app && ctx.app.on) ctx.app.on('shutdown', () => endDisplay());
     // Panic always wins. Clearing it never re-arms a layout.
@@ -243,7 +249,6 @@ async function runClusters(ctx) {
 
     let cutOpen = false; // the Check Control cut-out is open (followCheckControl)
     // Keep a recorded loss latched across selection and startup.
-    const guard = new DisplayGuard(settings);
     if (guard.trip()) {
       pending = '';
       remember('');
@@ -271,10 +276,16 @@ async function runClusters(ctx) {
       return available() && parkCheck.ready(Date.now());
     }
     function liveIssue(now) {
-      if (guard.trip()) return 'Display protection active. Keep BMW original.';
+      if (guard.trip() && (!guard.activeFor(current.key,now) || !parked() ||
+          client.backend !== 'id7' || !onReviewPage() || !recentService(now)))
+        return 'Display protection active. Keep BMW original.';
+      return signalIssue(now);
+    }
+    function signalIssue(now) {
       if (!available()) return 'Live vehicle data and a connected renderer are required. Turn demo off.';
       if (engine && engine.dcsmDown) return 'BMW display service unavailable. Keep BMW original.';
       if (!client.cuts) return 'Update cluster-render for Check Control support.';
+      if (!client.texts) return 'Native renderer text required. Keep BMW original.';
       if (!/(^|,)panel:1920x720(,|$)/.test(String(client.targets || '')))
         return 'BMW message window requires a 1920 x 720 panel.';
       if (!parkCheck.liveFeeds()) return 'Waiting for speed, gear and RPM connections.';
@@ -368,7 +379,12 @@ async function runClusters(ctx) {
       viewport: () => panelView.create(settings.get('driverCamera') === 'on', settings.get('keepStrip') !== 'off'),
       // Renderer grace periods cannot override a lost vehicle signal.
       enabled: permitted,
-      onTickError: () => rendererFault('Layout update failed.'),
+      verifiedStages: () => session.parkOnly,
+      stageReady: activeEngine => session.active() && session.stageReady(activeEngine),
+      onTickError: () => {
+        captureFault('update failed', null, engine.loadFault || 'Layout update failed.');
+        rendererFault('Layout update failed. See Renderer.');
+      },
       beforeSwap: () => session.fail('Layout changed. Reselect in Park.'),
       live: vehicle.live,
       signals: vehicle.store,
@@ -376,8 +392,6 @@ async function runClusters(ctx) {
       sweep: () => false,
       // a theme's map window shows the map another app draws, unless switched off
       map: () => settings.get('map') !== 'off',
-      // plain lines of text as the renderer's text layers, where it has them (cluster-render 0.8.11)
-      textLayers: () => settings.get('textLayers') === 'on',
       utcOffsetMinutes: utcOffset,
       // Keep every dial inside the original logical drawing bounds.
       stripY: () => STRIP_Y,
@@ -391,11 +405,38 @@ async function runClusters(ctx) {
           );
       },
     });
+    let idlePanel = false, serviceAt = null, serviceUptime = null;
+    let serviceNote = 'Waiting for display service report.';
+    function recentService(now) {
+      return serviceAt !== null && now >= serviceAt && now - serviceAt < 7500;
+    }
+    function cancelCheck() {
+      if (guard.pending || guard.running) endDisplay('Parked check stopped.');
+    }
     client.on('ready', () => {
+      idlePanel = false;
+      serviceAt = null;
+      serviceUptime = null;
+      serviceNote = 'Waiting for display service report.';
+      cancelCheck();
       log.info('cluster-render connected: ' + client.backend + ' ' + client.targets);
       client.status();
     });
-    client.on('status', () => {
+    client.on('status', (report) => {
+      // The renderer reports slot state, not exact equipment identity.
+      const now = Date.now();
+      const state = bench.readReport(report, APP_ID, !!guard.running, session.seenPanel, session.ready);
+      const restarted = !state.issue && serviceUptime !== null && state.uptime < serviceUptime;
+      const expired = !recentService(now);
+      serviceNote = restarted ? 'Display service restarted.' : state.issue;
+      serviceAt = serviceNote ? null : now;
+      if (!state.issue) serviceUptime = state.uptime;
+      if ((guard.pending || guard.running) && (state.loss || restarted || engine.dcsmDown)) {
+        const why = serviceNote || 'BMW display service unavailable';
+        guard.unavailable(current.theme.name, now, why);
+        return turnedOff(why);
+      }
+      if ((guard.pending || guard.running) && (expired || serviceNote)) cancelCheck();
       if (!engine.dcsmDown || !showing()) return;
       const why = 'BMW display service unavailable';
       if (engine.shown && engine.targetState.indexOf('shown') === 0 &&
@@ -405,14 +446,33 @@ async function runClusters(ctx) {
       rendererFault(why);
     });
     client.on('disconnected', () => {
+      idlePanel = false;
+      serviceAt = null;
+      serviceUptime = null;
+      serviceNote = 'Renderer disconnected.';
       retryMs = 0;
       captureFault('connection lost', null, 'Renderer disconnected');
       rendererFault('Renderer disconnected.');
       log.warn('cluster-render disconnected');
     });
-    client.on('target', (target, state, holder, reason, guideDisabled, disabled, rendering, retry) => {
+    client.on('target', (target, state, holder, reason, guideDisabled, disabled, rendering, retry, flagsOK) => {
       if (target !== 'panel') return;
       retryMs = Number.isFinite(retry) && retry > 0 ? retry : 0;
+      idlePanel = bench.idleEvent(state, holder, reason, rendering, retry, flagsOK);
+      if (!guard.running && !idlePanel) serviceAt = null;
+      if ((guard.pending || guard.running) && state === 'unavailable') {
+        guard.unavailable(current.theme.name, Date.now(), reason || 'Panel unavailable');
+        return turnedOff('Panel unavailable during parked check');
+      }
+      if (guard.pending && !idlePanel) guard.cancel();
+      if (guard.running) {
+        const shown = state === 'shown';
+        const verifying = rendering === 'checking' && !session.ready;
+        if (!flagsOK || retry !== -1 || reason !== '' ||
+            (shown && (holder !== 'us' || (!verifying && rendering !== 'verified'))) ||
+            (!shown && !idlePanel && state !== 'acquiring'))
+          return rendererFault('Panel verification lost.');
+      }
       if (session.ready && state === 'shown' && !engine.subscriptionReady()) {
         captureFault('panel subscription', null, panelStatus());
         return rendererFault('Panel subscription lost. See Renderer.');
@@ -563,6 +623,9 @@ async function runClusters(ctx) {
         return;
       }
       endDisplay();
+      beginLayout(next, key, automatic);
+    }
+    function beginLayout(next, key, automatic) {
       // Disarm before a new layout loads. Only a fresh panel acknowledgement
       // and completed staging can make a selection eligible for the next boot.
       remember('');
@@ -572,11 +635,13 @@ async function runClusters(ctx) {
       restoreKey = key;
       captured = false;
       session.start(current.key, Date.now());
+      session.parkOnly = !!guard.running;
       followCheckControl();
       permitted();
       log.info((automatic ? 'restored ' : 'selected ') + current.key);
     }
     function followChoice() {
+      if (guard.trip()) { pending = ''; return; }
       const now = Date.now();
       const m = vehicle.store.get('drive.mode');
       const mode = modeFilter.update(m && m.valid ? m.value : null, now);
@@ -613,6 +678,7 @@ async function runClusters(ctx) {
     followChoice();
     setInterval(() => {
       // Also check when the renderer is idle. A lost signal never auto-resumes.
+      if (guard.pending) guard.check(ctx.spec, Date.now(), canRecover());
       if (showing()) permitted();
       followChoice();
       followCheckControl();
@@ -645,6 +711,66 @@ async function runClusters(ctx) {
     const redraw = () => {
       drawn = null;
     };
+
+    function onReviewPage() {
+      return !!ui && ui.isVisible('MAIN') && ui.hasFocus('MAIN') &&
+        (classic() ? textPageNo === 2 : tab === page.MODERN_TABS.indexOf('Renderer'));
+    }
+    function canRecover() {
+      const now = Date.now();
+      return onReviewPage() && !session.active() && !engine.shown && !engine.preload &&
+        !cutOpen && !client.cutouts.size && !client.layers.size && !client.layerHosts.size &&
+        client.backend === 'id7' && !client.blocked && idlePanel && recentService(now) &&
+        !pending && !saved() && settings.get('startWithCar') === 'off' &&
+        parked() && !signalIssue(now);
+    }
+    function recoveryModel() {
+      if (!guard.trip()) return null;
+      if (guard.running) return {lines:[
+        (session.ready ? 'Parked check active' : 'Loading parked check') + ' / BMW original ends this check.',
+        'Confirm gauges and BMW warnings remain visible. Stay in Park.'
+      ]};
+      if (guard.problem) return null;
+      if (guard.entry.used) return {lines:['Check already used. Keep BMW original.']};
+      const now = Date.now();
+      const r = guard.review(ctx.spec, now);
+      if (!r || !bundled(r.layout)) {
+        guard.cancel();
+        const lines = ['Matching hardware review required. Keep BMW original.'];
+        lines.push(serviceNote || (!recentService(now) ? 'Waiting for a current display report.' :
+          idlePanel ? 'Display service available / idle panel reported.' : 'Waiting for idle panel.'));
+        return {lines};
+      }
+      const lines = [
+        'Bench report ' + r.report + ' / renderer ' + r.renderer,
+        'MGU ' + r.mguFirmware + ' / instrument firmware ' + r.panelFirmware
+      ];
+      if (!guard.check(ctx.spec, now, canRecover())) {
+        lines.push(serviceNote || signalIssue(now) || 'Requires Park, fresh data and a confirmed idle panel.');
+        return {lines};
+      }
+      const prior = guard.pending;
+      const step = !prior ? 0 : prior.phase === 'review' ? 1 : 2;
+      const name = index.themes.find(t => t.id === r.layout).name || r.layout;
+      lines.push('Isolated bench only / ' + name + ' / one check up to 60 seconds.');
+      lines.push(['Review the hardware match before continuing.',
+        'Confirm all factory gauges and warnings are visible.',
+        'Stay in Park. BMW original ends the check.'][step]);
+      return {lines, step, label:['Review hardware match','Confirm BMW original','Show ' + name + ' in Park'][step],
+        act:() => {
+          if (guard.review(ctx.spec, Date.now()) !== r || !bundled(r.layout)) return show();
+          if (guard.advance(ctx.spec, Date.now(), canRecover(), prior)) {
+            try {
+              beginLayout({key:r.layout, mode:null, factory:false, from:'theme'}, '', false);
+            } catch (e) {
+              rendererFault('Parked check failed. Keep BMW original.');
+            } finally {
+              if (!session.active()) guard.cancel();
+            }
+          }
+          return show();
+        }};
+    }
 
     // A theme's data for its sketch, without its fonts and pictures (kept: the page shows three).
     const sketches = {};
@@ -685,6 +811,7 @@ async function runClusters(ctx) {
         session: session.active(),
         complete: session.ready,
         trip: guard.trip(),
+        recovering: !!guard.running,
         connected: st.connected,
         quarantine: st.quarantine,
         failed: st.failed,
@@ -861,8 +988,18 @@ async function runClusters(ctx) {
     let presetChanging = false;
     const refreshKeys = extras.layoutKeys.concat([
       'driverCamera', 'keepStrip', 'temperature', 'pressure', 'power', 'byMode', 'timeZone', 'utcOffset',
+      'shiftStyle',
     ]);
     settings.onChange((k) => {
+      if (k[0] !== '_') cancelCheck();
+      if (!guard.trip() && settings.get('_displayGuard')) {
+        guard.importFault();
+        endDisplay('Display protection active. Keep BMW original.');
+      }
+      if (guard.trip()) {
+        if (saved()) remember('');
+        if (settings.get('startWithCar') === 'on') settings.set('startWithCar', 'off');
+      }
       if (k === 'units' && settings.get(k) !== 'custom' && !presetChanging) {
         const canada = settings.get(k) === 'canada';
         presetChanging = true;
@@ -888,7 +1025,13 @@ async function runClusters(ctx) {
           endDisplay();
           engine.setTheme(themeShown(), current.fonts);
           if (reapply) selectLayout(restoreKey || current.key, false);
-        } else engine.recolour();
+        } else {
+          try { engine.recolour(); }
+          catch (e) {
+            captureFault('palette update failed', null, e.message);
+            rendererFault('Palette update failed. See Renderer.');
+          }
+        }
       }
       // the store switched off: nothing more comes from the site, a download under way too
       if (k === 'store' && !storeOn()) store.cancel();
@@ -968,14 +1111,15 @@ async function runClusters(ctx) {
         const n = modern ? tab - page.TEXT_TABS_FROM : textPageNo;
         const now = Date.now();
         page.textPage(cv, t, n, {
+          recovery: n === 2 ? recoveryModel() : null,
           format: formatLabel,
           version,
           state,
           themeLine:
             current.theme.name +
             '  ·  ' +
-            current.theme.layers +
-            ' layers  ·  ' +
+            (st.shown ? st.layers + ' planned layers' : current.theme.layers + ' compiled layers') +
+            '  ·  ' +
             current.theme.compiledWith,
           warningLine: (cutOpen ? 'Window reserved' : 'BMW original') + '  ·  ' + session.warningStatus(now),
           mapLine: st.map || 'Available in Atlas and RS Dynamic with Maps on cluster',
@@ -1031,7 +1175,9 @@ async function runClusters(ctx) {
           raw: Object.keys(vs.raw).map((k) => k + ': ' + vs.raw[k]),
           connected: st.connected,
           quarantine: st.quarantine,
-          lines: guard.details().concat([panelStatus()]).concat(engine.preload ? ['Preparing textures / remaining: ' + engine.preload.queue.length +
+          lines: guard.details().concat([panelStatus(),
+            'Native text ' + (!client.ready ? 'unknown' : client.texts ? 'supported' : 'unavailable') +
+            ' / active runs ' + st.textLayers]).concat(engine.preload ? ['Preparing textures / remaining: ' + engine.preload.queue.length +
             (client.blocked ? ' / waiting for connection' : '')] : []).concat(lastFault, (engine.rendererStatus || '')
             .split('\n')
             .filter((l) => !/effect of idv7lol/.test(l))),
@@ -1225,24 +1371,28 @@ async function runClusters(ctx) {
     });
     // Page: the next tab (the kit leaves this button out where its tabs can be tapped)
     ui.onClick('BTN_PAGE', () => {
+      cancelCheck();
       if (classic()) textPageNo = (textPageNo + 1) % page.CLASSIC_PAGES;
       else tab = (tab + 1) % page.MODERN_TABS.length;
       return show();
     });
     ctx.onTab((i) => {
       if (classic() || i === tab || i < 0 || i >= page.MODERN_TABS.length) return;
+      cancelCheck();
       tab = i;
       show();
     });
     if (ctx.onLayout) ctx.onLayout(redraw);
     ui.onVisible((name, on) => {
       if (name === 'MAIN') {
+        if (!on) cancelCheck();
         sportVisible = !!on && !classic() && tab === SPORT_TAB;
         if (on) redraw();
       }
     });
     if (ui.onFocus)
       ui.onFocus((name, on) => {
+        if (name === 'MAIN' && !on) cancelCheck();
         if (name === 'MAIN' && on) redraw();
       });
 

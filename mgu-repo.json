@@ -6,7 +6,7 @@
       "kind": "app",
       "path": "apps/g22clusters",
       "title": "M440i Clusters",
-      "description": "16 metric layouts. BMW message window, Sport data and shift lights. Select in Park. Experimental, closed courses only.",
+      "description": "Experimental bench test only. 16 iDrive 7 layouts with staged loading. Keep BMW original selected after any display loss.",
       "mguHmi": [
         "ID7"
       ],

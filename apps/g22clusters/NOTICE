@@ -1,5 +1,8 @@
-M440i Clusters, 1.8.4 (2026-12-27)
+M440i Clusters, 1.8.5 (2026-12-27)
 Independent modification of ALMSTRA/idv7lol 0.2.38.
+Version 1.8.5 stages gauges and artwork, uses renderer text and partial
+lamp updates, and preserves panel loss records across restarts. It is
+intended for isolated bench testing. No hardware approval is included.
 Version 1.8.4 paces uploads, simplifies edge drawing, stages gauges first,
 checks panel and layer acknowledgements and retains display protection.
 Version 1.8.3 stages font and sprite assets before drawing the layout.

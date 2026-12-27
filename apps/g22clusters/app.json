@@ -1,8 +1,8 @@
 {
   "id": "g22clusters",
   "title": "M440i Clusters",
-  "description": "16 metric layouts. BMW message window, Sport data and shift lights. Select in Park. Experimental, closed courses only.",
-  "version": "1.8.4",
+  "description": "Experimental bench test only. 16 iDrive 7 layouts with staged loading. Keep BMW original selected after any display loss.",
+  "version": "1.8.5",
   "maxDiskUsage": 52428800,
   "mguInternet": true,
   "vendor": "custom",
@@ -2476,22 +2476,6 @@
         [
           "on",
           "On (needs mgu-uplink)"
-        ]
-      ]
-    },
-    {
-      "key": "textLayers",
-      "label": "Texts drawn by the renderer",
-      "type": "choice",
-      "default": "off",
-      "options": [
-        [
-          "off",
-          "Off"
-        ],
-        [
-          "on",
-          "On (cluster-render 0.8.11)"
         ]
       ]
     },

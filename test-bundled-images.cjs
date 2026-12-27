@@ -28,7 +28,7 @@ for (const entry of index.themes) {
     session.start(entry.id,now);
     // Model a socket where every large frame needs a drain callback.
     let frames=0;
-    client.connected=client.ready=true;
+    client.connected=client.ready=client.texts=true;
     client.sock={write(buf) {
       if (buf.length < 65536) return true;
       frames++;
@@ -115,11 +115,25 @@ for (const entry of index.themes) {
       assert(before-engine.waiting.length<=2);
       while(client.blocked) drain();
     }
+    for(const layer of client.layers.values()) {
+      if (layer.kind!=='effect') continue;
+      assert.notEqual(layer.opts.fs,theme.shaders.text,entry.name+' used custom text');
+      assert.notEqual(layer.opts.fs,theme.shaders.shiftlights,entry.name+' used custom lamps');
+    }
+    const strip=engine.pieces.filter(p=>p.piece.stripRed);
+    assert.equal(strip.length,1);
+    assert(client.layers.get(strip[0].ref).have);
+    assert.equal(client.layers.get(strip[0].ref).kind,'image');
+    assert(engine.pieces.every(p=>p.piece.shader!=='text'||p.text));
     const gauges=engine.pieces.filter(p=>p.requiredGauge);
     for(const signal of ['vehicle.speed','engine.rpm','transmission.gear'])
       assert(gauges.some(p=>p.piece.dynamics.some(d=>d.binding && d.binding.signal===signal)),
         entry.name+' no required '+signal);
     assert(!session.checkPanel(engine,true,now) && !session.ready);
+    for (const i of engine.images.filter(i=>i.ref && !i.img.visibleWhen && !imgs.includes(i))) {
+      assert(client.layers.get(i.asset || i.ref).have, entry.name+' delayed pixels '+i.img.key);
+      session.imageEvent(engine,i.ref,'shown',true,now);
+    }
     for(const p of gauges) session.imageEvent(engine,p.ref,'shown',true,now);
     assert(!session.checkPanel(engine,true,now) && session.ready,entry.name+' did not finish');
     session.imageEvent(engine,gauges[0].ref,'waiting',true,now);
@@ -138,6 +152,28 @@ for (const entry of index.themes) {
     assert.throws(()=>engine._stage(now),/injected stage error/);
     engine.setShown(false);
     assert.equal(client.layers.size,0,'partial stage leaked');
+
+    // A failure partway through a delayed image batch must roll back that
+    // allocation plus all earlier layers and any unconsumed preloaded assets.
+    prepare();
+    while(client.blocked) drain();
+    client.emit('target','panel','shown');
+    for(let n=0;n<60 && !engine.waiting[0].createImage;n++) {
+      now+=300;
+      engine._stage(now);
+      while(client.blocked) drain();
+    }
+    const job=engine.waiting[0];
+    assert(job.createImage && !job.image.ref);
+    const create=job.createImage;
+    job.createImage=()=>{create(); assert(job.image.ref); throw Error('image stage error')};
+    now+=300;
+    assert.throws(()=>engine._stage(now),/image stage error/);
+    assert.equal(job.image.ref,0);
+    engine.setShown(false);
+    assert.equal(client.layers.size,0,'partial image leaked');
+    assert.equal(engine.waiting.length,0);
+    while(client.blocked) drain();
     client.blocked=true;
     engine.setShown(true);
     now+=5000;

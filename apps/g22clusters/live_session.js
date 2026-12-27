@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Updated 2026-12-27 for native text and lamp image acknowledgement.
 // Session state for all bundled layouts. Never persisted or armed by incoming data.
 'use strict';
 
@@ -17,6 +18,7 @@ class LiveSession {
     this.reset();
   }
   reset() {
+    this.parkOnly = false;
     this.key = null;
     this.ready = false;
     this.seenPanel = false;
@@ -32,6 +34,7 @@ class LiveSession {
   }
   fail(reason) {
     if (this.active()) this.stop(reason);
+    else if (this.onInvalid) this.onInvalid();
   }
   // Each timestamp belongs to one field. Another signal or a demo frame
   // must never extend a stale reading. A late reply cannot revive a session.
@@ -43,7 +46,7 @@ class LiveSession {
   speed(n, now) {
     this.speedRaw = n;
     this.sample('speed', word(n, 330 * 64), now, 'Speed data lost.');
-    if (n !== 0 && (!this.ready || !(this.forward.stage || this.forward.selection)))
+    if (n !== 0 && (this.parkOnly || !this.ready || !(this.forward.stage || this.forward.selection)))
       this.fail('Wait for live display in Park before selecting Drive.');
   }
   gear(field, park, drive, other) {
@@ -52,7 +55,7 @@ class LiveSession {
     const direction = drive ? 'D' : other || null;
     const changed = this.forward[field] !== direction;
     this.forward[field] = direction;
-    if (!park && (!direction || !this.ready || (other && changed && this.speedRaw !== 0)))
+    if (!park && (this.parkOnly || !direction || !this.ready || (other && changed && this.speedRaw !== 0)))
       this.fail('Check the selector and reselect in Park.');
   }
   rpm(v, now) {
@@ -98,8 +101,8 @@ class LiveSession {
     const piece = engine.pieces.find(p => p.ref === ref);
     const uploading = image && image.visible && !image.img.visibleWhen &&
       (!image.img.sprite || image.asset);
-    const bound = piece && piece.visible && !piece.text && !piece.piece.visibleWhen &&
-      !piece.piece.alert && (piece.texAsset || piece.piece.usesFont);
+    const bound = piece && piece.visible && !piece.piece.visibleWhen &&
+      !piece.piece.alert && (piece.texAsset || piece.piece.usesFont || piece.piece.stripRed);
     if (!uploading && !bound) return false;
     if (!this.uploads.has(ref)) this.uploads.set(ref, now);
     return true;
@@ -114,21 +117,24 @@ class LiveSession {
     }
     return null;
   }
+  // Only allocated objects have refs. Pending jobs still gate final readiness.
+  stageReady(engine) {
+    return !this.uploads.size &&
+      engine.images.every(i => !i.ref || i.img.visibleWhen || this.shownLayers.has(i.ref)) &&
+      engine.pieces.every(p => !p.requiredGauge || (p.ref && this.shownLayers.has(p.ref)));
+  }
   checkPanel(engine, parked, now) {
     if (engine.failed === engine.theme) return 'Layout failed.';
     // Target notifications are change-only. Across a quick swap the panel
     // may stay verified. Only positive acknowledgements for the new, unique
     // image refs can substitute for a repeated target event on this connection.
-    const imagesReady = engine.images.every(i =>
-      !i.ref || i.img.visibleWhen || this.shownLayers.has(i.ref));
-    const gaugesReady = engine.pieces.every(p =>
-      !p.requiredGauge || (p.ref && this.shownLayers.has(p.ref)));
+    const confirmed = this.stageReady(engine);
     const mapped = /^shown(?:$|[ :])/.test(engine.targetState);
     if (!this.seenPanel && engine.shown && mapped && engine.panelRendering === 'verified' &&
-        imagesReady && engine.images.some(i => i.ref && !i.img.visibleWhen && this.shownLayers.has(i.ref)))
+        confirmed && engine.images.some(i => i.ref && !i.img.visibleWhen && this.shownLayers.has(i.ref)))
       this.seenPanel = true;
-    const subscribed = engine.subscriptionReady();
-    const complete = mapped && subscribed && imagesReady && gaugesReady && !this.uploads.size &&
+    const subscribed = engine.subscriptionReady() && (!this.parkOnly || engine.panelRendering === 'verified');
+    const complete = mapped && subscribed && confirmed &&
       this.seenPanel && engine.shown && !engine.waiting.length;
     if (!this.ready) {
       if (!parked || now < this.started || now - this.started >= 30000)

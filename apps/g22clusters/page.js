@@ -274,6 +274,9 @@ function drawPreview(cv, theme, pid, x, y, w, pic, layer) {
  */
 function stateOf(s) {
   if (s.stopAll) return {tone: 'off', label: 'BMW original', detail: 'Stop all is active.'};
+  if (s.recovering && !s.quarantine) return {tone:'wait',
+    label:s.complete ? 'Parked check' : 'Loading parked check',
+    detail:'Stay in Park. BMW original stops the check.'};
   if (s.trip || s.quarantine) return {tone:'bad', label:'Display protection active',
     detail:'Keep BMW original. See Renderer. Do not retry.'};
   if (s.failed || s.loadError)
@@ -652,10 +655,20 @@ function rendererPage(cv, t, m) {
     t.dim,
     { font: 'bold' },
   );
-  m.lines.slice(0, 14).forEach((l, i) => {
+  const recovery = m.recovery;
+  const action = recovery && recovery.act;
+  const rows = recovery ? recovery.lines.concat(m.lines) : m.lines;
+  rows.slice(0, action ? 10 : 14).forEach((l, i) => {
     const drawLine = l === 'open this page with the layout showing' ? drawLabel : label;
     drawLine(cv, l, 48, 156 + i * 22, 15, t.text);
   });
+  if (action) {
+    // A second press at the same coordinates cannot advance to the next step.
+    const x = 48 + 512 * recovery.step;
+    card(cv, t, x, 388, 472, 66);
+    drawLabel(cv, recovery.label, x + 236, 428, 21, t.warn, {font:'bold',align:'center'});
+    cv.target(x, 388, 472, 66, action, 'recovery-' + recovery.step, 5);
+  }
   drawLabel(cv, m.footer, 48, 476, 14, t.dim);
 }
 
